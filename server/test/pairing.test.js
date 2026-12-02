@@ -100,3 +100,69 @@ test('mDNS pairing state machine pairs and connects using the advertised ports',
     await manager.stop();
   }
 });
+
+test('pairs with an earlier QR that the phone is still advertising', async () => {
+  const calls = [];
+  const device = {
+    serial: '10.0.0.2:40551',
+    online: true,
+    connection: 'wifi',
+    lastSeen: Date.now(),
+    model: 'Test Phone',
+  };
+  const adb = {
+    async listAdbMdnsServices() {
+      return [];
+    },
+    async pairDevice(host, port, password) {
+      calls.push(['pair', host, port, password]);
+    },
+    async connectDevice(host, port) {
+      calls.push(['connect', host, port]);
+    },
+  };
+  const deviceManager = { async refresh() { return [device]; } };
+  const manager = new PairingManager({
+    adb,
+    deviceManager,
+    options: { pairingTimeoutMs: 30_000 },
+    log: () => {},
+  });
+  manager.active = true;
+  // The adb mDNS poll can report a service while the QR PNG is still encoding.
+  manager.phase = 'preparing';
+  manager.name = 'studio-newqr';
+  manager.password = 'newpassword';
+  manager.createdAt = Date.now();
+  manager.expiresAt = Date.now() + 30_000;
+  manager._runId = 1;
+  manager._qrSessions.set('studio-oldqr', {
+    name: 'studio-oldqr',
+    password: 'oldpassword',
+    expiresAt: Date.now() + 60_000,
+  });
+
+  try {
+    manager._registerService('connect', {
+      name: 'adb-test-guid',
+      host: '10.0.0.2',
+      port: 40551,
+      source: 'test',
+    });
+    manager._registerService('pairing', {
+      name: 'studio-oldqr',
+      host: '10.0.0.2',
+      port: 37123,
+      source: 'test',
+    });
+
+    const deadline = Date.now() + 5_000;
+    while (manager.phase !== 'connected' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(manager.phase, 'connected');
+    assert.deepEqual(calls[0], ['pair', '10.0.0.2', 37123, 'oldpassword']);
+  } finally {
+    await manager.stop();
+  }
+});

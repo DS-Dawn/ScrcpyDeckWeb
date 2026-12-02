@@ -50,18 +50,25 @@ test('parses getprop and prefers the marketing name', () => {
 test('parses adb mdns service output', () => {
   const output = `List of discovered mdns services
 adb-8c4e8ee2-Z5xbK0\t_adb-tls-connect._tcp\t192.168.10.172:42343
-studio-abc123\t_adb-tls-pairing._tcp\tlocal.\t192.168.10.172:40551
+"studio-abc123" (15)\t_adb-tls-pairing._tcp\tlocal.\t192.168.10.172:40551
+"studio-with space" (8)\t_adb-tls-pairing._tcp\t192.168.10.172:40552
 `;
   const services = parseAdbMdnsOutput(output);
-  assert.equal(services.length, 2);
+  assert.equal(services.length, 3);
   assert.deepEqual(services[0], {
     name: 'adb-8c4e8ee2-Z5xbK0',
     type: 'adb-tls-connect',
     host: '192.168.10.172',
     port: 42343,
   });
-  assert.equal(services[1].type, 'adb-tls-pairing');
-  assert.equal(services[1].port, 40551);
+  assert.deepEqual(services[1], {
+    name: 'studio-abc123',
+    type: 'adb-tls-pairing',
+    host: '192.168.10.172',
+    port: 40551,
+  });
+  assert.equal(services[2].name, 'studio-with space');
+  assert.equal(services[2].port, 40552);
 });
 
 test('parses adb forward --list output', () => {

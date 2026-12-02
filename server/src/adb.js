@@ -348,17 +348,33 @@ export function parseAdbMdnsOutput(output) {
   const services = [];
   for (const rawLine of String(output).split(/\r?\n/)) {
     const line = rawLine.trim();
+    if (!line || /^List of discovered/i.test(line) || line.startsWith('*')) continue;
+
+    // Modern adb prints the instance name quoted and followed by a TTL, e.g.
+    //   "studio-abc123" (15)  _adb-tls-pairing._tcp  192.168.1.5:37123
+    // Older builds print it unquoted, and may include the "local." domain
+    // between the service type and the endpoint:
+    //   studio-abc123  _adb-tls-pairing._tcp  local.  192.168.1.5:37123
     const match = line.match(
-      /^(\S+?)\s+_(adb-tls-pairing|adb-tls-connect)\._tcp\.?\s+(?:\S+\s+)?(\[[^\]]+\]|[0-9A-Fa-f:.]+):(\d+)$/,
+      /^(.*?)\s+_(adb-tls-pairing|adb-tls-connect)\._tcp\.?(?:\s+|$)(.*)$/,
     );
     if (!match) continue;
-    const [, name, type, host, port] = match;
-    services.push({
-      name,
-      type,
-      host: host.replace(/^\[|\]$/g, ''),
-      port: Number.parseInt(port, 10),
-    });
+    const [, rawName, type, rest] = match;
+
+    let name = rawName.trim().replace(/\s+\(\d+\)$/, '').trim();
+    if (name.length >= 2 && name.startsWith('"') && name.endsWith('"')) {
+      name = name.slice(1, -1).replace(/\\(["\\])/g, '$1');
+    }
+
+    const tokens = rest.trim().split(/\s+/);
+    const endpoint = tokens[tokens.length - 1] || '';
+    const colon = endpoint.lastIndexOf(':');
+    if (colon <= 0) continue;
+    const host = endpoint.slice(0, colon).replace(/^\[|\]$/g, '');
+    const port = Number.parseInt(endpoint.slice(colon + 1), 10);
+    if (!name || !host || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+
+    services.push({ name, type, host, port });
   }
   return services;
 }
