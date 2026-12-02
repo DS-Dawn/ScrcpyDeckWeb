@@ -20,14 +20,17 @@
  */
 export const MESSAGE_VIDEO = 1;
 export const MESSAGE_CONTROL = 2;
+export const MESSAGE_AUDIO = 3;
 
 export const PACKET_FLAG_CONFIG = 1n << 63n;
 export const PACKET_FLAG_KEY_FRAME = 1n << 62n;
 export const PACKET_PTS_MASK = (1n << 62n) - 1n;
 
 export const CODEC_H264 = 0x68323634;
+export const CODEC_OPUS = 0x6f707573;
 export const MAX_CONTROL_MESSAGE_SIZE = 256 * 1024;
 export const MAX_VIDEO_PACKET_SIZE = 16 * 1024 * 1024;
+export const MAX_AUDIO_PACKET_SIZE = 1024 * 1024;
 
 export class DemuxError extends Error {
   constructor(message) {
@@ -101,6 +104,76 @@ export class VideoDemuxer {
 
     return events;
   }
+}
+
+/**
+ * Demuxer for the scrcpy audio socket. With `send_codec_meta=true`, the
+ * stream starts with a 4-byte codec id (we request Opus), followed by the same
+ * 12-byte packet headers as video. The first config packet contains OpusHead,
+ * which is useful as the WebCodecs decoder description.
+ */
+export class AudioDemuxer {
+  constructor() {
+    this.buffer = Buffer.alloc(0);
+    this.headerParsed = false;
+    this.header = null;
+    this.packets = 0;
+  }
+
+  push(chunk) {
+    if (!Buffer.isBuffer(chunk) || chunk.length === 0) return [];
+    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
+    const events = [];
+
+    while (true) {
+      if (!this.headerParsed) {
+        if (this.buffer.length < 4) break;
+        const codecId = this.buffer.readUInt32BE(0);
+        if (codecId === 0 || codecId === 1) {
+          throw new DemuxError('设备端关闭了音频流（codec id = 0/1）');
+        }
+        if (codecId !== CODEC_OPUS) {
+          throw new DemuxError(`不支持的音频编码 0x${codecId.toString(16)}，仅支持 Opus`);
+        }
+        this.header = { codec: 'opus', sampleRate: 48_000, channels: 2 };
+        this.headerParsed = true;
+        this.buffer = this.buffer.subarray(4);
+        events.push({ type: 'header', ...this.header });
+        continue;
+      }
+
+      if (this.buffer.length < 12) break;
+      const ptsAndFlags = this.buffer.readBigUInt64BE(0);
+      const size = this.buffer.readUInt32BE(8);
+      if (size > MAX_AUDIO_PACKET_SIZE) {
+        throw new DemuxError(`音频包过大: ${size} bytes`);
+      }
+      if (this.buffer.length < 12 + size) break;
+
+      const data = this.buffer.subarray(12, 12 + size);
+      const config = (ptsAndFlags & PACKET_FLAG_CONFIG) !== 0n;
+      const pts = config ? 0 : Number(ptsAndFlags & PACKET_PTS_MASK);
+      this.buffer = this.buffer.subarray(12 + size);
+      this.packets += 1;
+      events.push({ type: 'packet', config, pts, data });
+    }
+
+    return events;
+  }
+}
+
+export function encodeAudioMessage(serial, packet) {
+  const serialBuffer = Buffer.from(serial, 'utf8');
+  if (serialBuffer.length > 0xffff) throw new Error('设备序列号过长');
+  const data = packet.data;
+  const out = Buffer.allocUnsafe(3 + serialBuffer.length + 8 + data.length);
+  out.writeUInt8(MESSAGE_AUDIO, 0);
+  out.writeUInt16BE(serialBuffer.length, 1);
+  serialBuffer.copy(out, 3);
+  const offset = 3 + serialBuffer.length;
+  out.writeBigUInt64BE(BigInt(Math.max(0, Math.round(packet.pts || 0))), offset);
+  data.copy(out, offset + 8);
+  return out;
 }
 
 export function encodeVideoMessage(serial, packet) {

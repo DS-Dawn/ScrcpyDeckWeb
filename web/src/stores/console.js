@@ -2,6 +2,7 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { decodeVideoMessage, wrapControlFrame } from '../lib/control.js';
 import { streamManager } from '../lib/stream-manager.js';
+import { audioManager, decodeAudioMessage } from '../lib/audio.js';
 
 export const useConsoleStore = defineStore('console', () => {
   const connection = ref('connecting');
@@ -128,6 +129,16 @@ export const useConsoleStore = defineStore('console', () => {
   }
 
   function handleBinary(buffer) {
+    const kind = buffer instanceof ArrayBuffer && buffer.byteLength > 0 ? new Uint8Array(buffer)[0] : 0;
+    if (kind === 3) {
+      try {
+        const message = decodeAudioMessage(buffer);
+        audioManager.handlePacket(message.serial, message);
+      } catch (error) {
+        lastError.value = error.message;
+      }
+      return;
+    }
     let message;
     try {
       message = decodeVideoMessage(buffer);
@@ -166,6 +177,14 @@ export const useConsoleStore = defineStore('console', () => {
           width: message.width,
           height: message.height,
           codec: message.codec,
+        });
+        break;
+      case 'audio-config':
+        audioManager.configure(message.serial, {
+          codec: message.codec,
+          sampleRate: message.sampleRate,
+          channels: message.channels,
+          description: message.description,
         });
         break;
       case 'subscribed':

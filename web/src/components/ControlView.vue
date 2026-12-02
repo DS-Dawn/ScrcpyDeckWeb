@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import {
   ArrowLeft,
   Bell,
@@ -14,11 +14,13 @@ import {
   SquareStack,
   Volume1,
   Volume2,
+  VolumeX,
   Wifi,
   X,
 } from '@lucide/vue';
 import { useConsoleStore } from '../stores/console.js';
 import { streamManager } from '../lib/stream-manager.js';
+import { audioManager, audioState } from '../lib/audio.js';
 import {
   AndroidAction,
   AndroidKey,
@@ -54,6 +56,7 @@ const pressedKeys = new Map();
 
 let moveFrame = 0;
 let pendingMove = null;
+let stopAudioWatch = null;
 
 const stats = computed(() => streamManager.stats[props.device.serial] || null);
 const sessionState = computed(() => props.device.session?.state || 'idle');
@@ -139,6 +142,19 @@ function sendControl(payload) {
   return store.sendControl(props.device.serial, payload);
 }
 
+async function toggleAudioMute() {
+  if (!audioState.supported) {
+    store.pushToast('warn', audioState.error || '当前浏览器不支持音频播放');
+    return;
+  }
+  await audioManager.resume();
+  audioManager.toggleMute();
+}
+
+function resumeAudio() {
+  audioManager.resume();
+}
+
 function screenPoint(event) {
   const canvas = canvasRef.value;
   if (!canvas) return null;
@@ -180,6 +196,9 @@ function queueMove(point) {
 
 function onPointerDown(event) {
   if (event.button !== 0 || !canControl.value) return;
+  // AudioContext is often created after the initial click that opened this
+  // view, so resume it on the first interaction with the mirrored screen.
+  audioManager.resume();
   const point = screenPoint(event);
   if (!point) return;
   event.preventDefault();
@@ -381,6 +400,13 @@ onMounted(() => {
   nextTick(() => {
     if (canvasRef.value) streamManager.attach(props.device.serial, canvasRef.value);
   });
+  audioManager.setActive(props.device.serial);
+  audioManager.resume();
+  window.addEventListener('pointerdown', resumeAudio, { once: true });
+  stopAudioWatch = watch(
+    () => props.device.serial,
+    (serial) => audioManager.setActive(serial),
+  );
   document.body.classList.add('control-open');
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
@@ -392,6 +418,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (canvasRef.value) streamManager.detach(props.device.serial, canvasRef.value);
   if (moveFrame) cancelAnimationFrame(moveFrame);
+  audioManager.setActive(null);
+  stopAudioWatch?.();
+  window.removeEventListener('pointerdown', resumeAudio);
   document.body.classList.remove('control-open');
   window.removeEventListener('keydown', onKeyDown);
   window.removeEventListener('keyup', onKeyUp);
@@ -428,6 +457,14 @@ onBeforeUnmount(() => {
           <span class="head-chip"><Wifi :size="13" /> {{ connectionLabel }}</span>
           <span class="head-chip mono">{{ resolutionLabel }}</span>
           <span class="head-chip mono">{{ stats?.fps || 0 }} FPS</span>
+          <button
+            class="head-icon"
+            :title="audioState.muted ? '取消静音' : '静音'"
+            @click="toggleAudioMute"
+          >
+            <VolumeX v-if="audioState.muted" :size="17" />
+            <Volume2 v-else :size="17" />
+          </button>
           <button class="head-icon" title="影院模式（放大画面）" @click="toggleFullscreen">
             <Maximize2 :size="17" />
           </button>
@@ -552,6 +589,14 @@ onBeforeUnmount(() => {
       <div v-if="immersive" class="cinema-bar">
         <span class="cinema-name">{{ device.model || device.serial }}</span>
         <span class="cinema-fps">{{ stats?.fps || 0 }} FPS</span>
+        <button
+          class="cinema-button"
+          :title="audioState.muted ? '取消静音' : '静音'"
+          @click="toggleAudioMute"
+        >
+          <VolumeX v-if="audioState.muted" :size="17" />
+          <Volume2 v-else :size="17" />
+        </button>
         <button class="cinema-button" title="旋转屏幕" @click="sendRotate">
           <RotateCw :size="17" />
         </button>

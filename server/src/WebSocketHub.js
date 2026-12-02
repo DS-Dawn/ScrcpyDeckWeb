@@ -1,5 +1,5 @@
 import { WebSocketServer, WebSocket } from 'ws';
-import { decodeControlFrame, encodeVideoMessage } from './protocol.js';
+import { decodeControlFrame, encodeAudioMessage, encodeVideoMessage } from './protocol.js';
 
 const SLOW_CLIENT_BYTES = 4 * 1024 * 1024;
 
@@ -37,6 +37,17 @@ export class WebSocketHub {
       });
     };
     this._onVideoPacket = ({ serial, packet }) => this._broadcastVideo(serial, packet);
+    this._onAudioConfig = (config) => {
+      this.broadcastJson({
+        type: 'audio-config',
+        serial: config.serial,
+        codec: config.codec,
+        sampleRate: config.sampleRate,
+        channels: config.channels,
+        description: config.description || null,
+      });
+    };
+    this._onAudioPacket = ({ serial, packet }) => this._broadcastAudio(serial, packet);
     this._onPairing = (pairing) => this.broadcastJson({ type: 'pairing', pairing });
     this._onPairingWarning = (message) =>
       this.broadcastJson({ type: 'toast', level: 'warn', message });
@@ -45,6 +56,8 @@ export class WebSocketHub {
     deviceManager.on('health', this._onHealth);
     deviceManager.on('video-config', this._onVideoConfig);
     deviceManager.on('video-packet', this._onVideoPacket);
+    deviceManager.on('audio-config', this._onAudioConfig);
+    deviceManager.on('audio-packet', this._onAudioPacket);
     pairingManager.on('state', this._onPairing);
     pairingManager.on('warning', this._onPairingWarning);
 
@@ -212,6 +225,13 @@ export class WebSocketHub {
     this.sendJson(client, { type: 'subscribed', serial });
     this.log(`[ws] subscribe ${serial} (clients=${this.clients.size})`);
     this._sendVideoBootstrap(client, serial, session);
+    this._sendAudioConfig(client, serial, session);
+  }
+
+  _sendAudioConfig(client, serial, session = this.deviceManager.sessionFor(serial)) {
+    if (!session?.audioHeader) return;
+    const config = session.audioConfig();
+    if (config) this.sendJson(client, { type: 'audio-config', serial, ...config });
   }
 
   _sendVideoBootstrap(client, serial, session = this.deviceManager.sessionFor(serial)) {
@@ -256,6 +276,22 @@ export class WebSocketHub {
       if (!client.subscriptions.has(serial)) continue;
       if (!encoded) encoded = encodeVideoMessage(serial, packet);
       this._sendVideoPacket(client, serial, packet, encoded);
+    }
+  }
+
+  _broadcastAudio(serial, packet) {
+    if (this.clients.size === 0) return;
+    let encoded = null;
+    for (const client of this.clients.values()) {
+      if (!client.subscriptions.has(serial)) continue;
+      const { ws } = client;
+      if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > SLOW_CLIENT_BYTES) continue;
+      if (!encoded) encoded = encodeAudioMessage(serial, packet);
+      try {
+        ws.send(encoded);
+      } catch {
+        // The close handler will clean up a dead socket.
+      }
     }
   }
 
@@ -323,6 +359,8 @@ export class WebSocketHub {
     this.deviceManager.off('health', this._onHealth);
     this.deviceManager.off('video-config', this._onVideoConfig);
     this.deviceManager.off('video-packet', this._onVideoPacket);
+    this.deviceManager.off('audio-config', this._onAudioConfig);
+    this.deviceManager.off('audio-packet', this._onAudioPacket);
     this.pairingManager.off('state', this._onPairing);
     this.pairingManager.off('warning', this._onPairingWarning);
     const sockets = [];

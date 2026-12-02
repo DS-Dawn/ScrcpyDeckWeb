@@ -192,10 +192,11 @@ export class DeviceManager extends EventEmitter {
             error: session.error,
             width: session.header?.width || null,
             height: session.header?.height || null,
+            audio: Boolean(session.audioHeader),
             subscribers: session.subscribers.size,
             startedAt: session.startedAt,
           }
-        : { state: 'idle', error: null, width: null, height: null, subscribers: 0 },
+        : { state: 'idle', error: null, width: null, height: null, audio: false, subscribers: 0 },
     };
   }
 
@@ -222,6 +223,12 @@ export class DeviceManager extends EventEmitter {
     });
     session.on('video-packet', (packet) => {
       this.emit('video-packet', { serial, packet });
+    });
+    session.on('audio-config', (config) => {
+      this.emit('audio-config', { serial, ...config });
+    });
+    session.on('audio-packet', (packet) => {
+      this.emit('audio-packet', { serial, packet });
     });
     this.sessions.set(serial, session);
     return session;

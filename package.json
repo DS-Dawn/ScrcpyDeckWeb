@@ -12,7 +12,7 @@
     "build": "npm run build -w web",
     "start": "npm run start -w server",
     "serve": "npm run build && npm run start -w server",
-    "test": "node --test server/test/video-demuxer.test.js server/test/adb.test.js server/test/session.test.js server/test/pairing.test.js web/test/control.test.js web/test/h264.test.js",
+    "test": "node --test server/test/video-demuxer.test.js server/test/adb.test.js server/test/session.test.js server/test/pairing.test.js web/test/control.test.js web/test/h264.test.js web/test/audio.test.js",
     "fetch-server": "node server/scripts/fetch-server.mjs"
   },
   "devDependencies": {

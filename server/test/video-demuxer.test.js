@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AudioDemuxer,
   CODEC_H264,
+  CODEC_OPUS,
   PACKET_FLAG_CONFIG,
   PACKET_FLAG_KEY_FRAME,
   VideoDemuxer,
   decodeControlFrame,
+  encodeAudioMessage,
   encodeVideoMessage,
 } from '../src/protocol.js';
 
@@ -74,6 +77,45 @@ test('encodes the serial-routing video envelope', () => {
   assert.equal(encoded[11], 1);
   assert.equal(Number(encoded.readBigUInt64BE(12)), 1234);
   assert.deepEqual(encoded.subarray(20), Buffer.from([1, 2, 3]));
+});
+
+test('demuxes Opus audio config and packets', () => {
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(CODEC_OPUS, 0);
+  const opusHead = Buffer.from('OpusHead');
+  const audio = Buffer.from([0xf8, 0xff, 0xfe]);
+  const stream = Buffer.concat([
+    header,
+    frame(0, { config: true, data: opusHead }),
+    frame(20_000, { data: audio }),
+  ]);
+
+  const demuxer = new AudioDemuxer();
+  const events = [];
+  for (let offset = 0; offset < stream.length; offset += 5) {
+    events.push(...demuxer.push(stream.subarray(offset, offset + 5)));
+  }
+  assert.deepEqual(events[0], {
+    type: 'header',
+    codec: 'opus',
+    sampleRate: 48_000,
+    channels: 2,
+  });
+  assert.equal(events[1].config, true);
+  assert.deepEqual(events[1].data, opusHead);
+  assert.equal(events[2].pts, 20_000);
+  assert.deepEqual(events[2].data, audio);
+  assert.equal(demuxer.packets, 2);
+});
+
+test('encodes the serial-routing audio envelope', () => {
+  const packet = { pts: 1234, data: Buffer.from([1, 2, 3]) };
+  const encoded = encodeAudioMessage('device:1', packet);
+  assert.equal(encoded[0], 3);
+  assert.equal(encoded.readUInt16BE(1), 8);
+  assert.equal(encoded.toString('utf8', 3, 11), 'device:1');
+  assert.equal(Number(encoded.readBigUInt64BE(11)), 1234);
+  assert.deepEqual(encoded.subarray(19), Buffer.from([1, 2, 3]));
 });
 
 test('decodes the browser control envelope and rejects unknown types', () => {

@@ -4,13 +4,24 @@ import net from 'node:net';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { ScrcpySession } from '../src/ScrcpySession.js';
-import { CODEC_H264, PACKET_FLAG_CONFIG, PACKET_FLAG_KEY_FRAME } from '../src/protocol.js';
+import {
+  CODEC_H264,
+  CODEC_OPUS,
+  PACKET_FLAG_CONFIG,
+  PACKET_FLAG_KEY_FRAME,
+} from '../src/protocol.js';
 
 function videoHeader(width = 720, height = 1280) {
   const buffer = Buffer.alloc(12);
   buffer.writeUInt32BE(CODEC_H264, 0);
   buffer.writeUInt32BE(width, 4);
   buffer.writeUInt32BE(height, 8);
+  return buffer;
+}
+
+function audioHeader() {
+  const buffer = Buffer.alloc(4);
+  buffer.writeUInt32BE(CODEC_OPUS, 0);
   return buffer;
 }
 
@@ -47,15 +58,22 @@ test('ScrcpySession completes the video+control handshake and streams packets', 
   const server = net.createServer((socket) => {
     sockets.push(socket);
     socket.on('error', () => {});
-    if (sockets.length === 2) {
-      const [video, control] = sockets;
+    if (sockets.length === 3) {
+      const [video, audio, control] = sockets;
       video.write(videoHeader());
+      audio.write(audioHeader());
       const config = Buffer.from([0, 0, 0, 1, 0x67, 0x42, 0, 0x1e, 0, 0, 0, 1, 0x68, 0xce]);
       const key = Buffer.from([0, 0, 0, 1, 0x65, 1, 2, 3, 4]);
+      const opusHead = Buffer.from('OpusHead-test');
+      const audioPayload = Buffer.from([0xf8, 0xff, 0xfe]);
       const sendFrames = () => {
         if (video.destroyed) return;
         video.write(packet(0, { config: true, data: config }));
         video.write(packet(1000, { key: true, data: key }));
+        if (!audio.destroyed) {
+          audio.write(packet(0, { config: true, data: opusHead }));
+          audio.write(packet(20_000, { data: audioPayload }));
+        }
       };
       setTimeout(sendFrames, 30);
       control.on('data', (data) => {
@@ -105,6 +123,24 @@ test('ScrcpySession completes the video+control handshake and streams packets', 
       }
     });
   });
+  const audioConfigPromise = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('没有收到音频配置')), 4_000);
+    session.on('audio-config', (config) => {
+      if (config.description) {
+        clearTimeout(timer);
+        resolve(config);
+      }
+    });
+  });
+  const audioPacketPromise = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('没有收到音频包')), 4_000);
+    session.on('audio-packet', (event) => {
+      if (!event.config) {
+        clearTimeout(timer);
+        resolve(event);
+      }
+    });
+  });
 
   await session.start();
   assert.equal(session.state, 'streaming');
@@ -118,6 +154,15 @@ test('ScrcpySession completes the video+control handshake and streams packets', 
   assert.deepEqual([...keyEvent.data], [0, 0, 0, 1, 0x65, 1, 2, 3, 4]);
   assert.ok(session.cachedKeyframe, '应缓存最新关键帧供新客户端快速加入');
   assert.ok(session.cachedKeyframeConfig, '应同时缓存与该关键帧匹配的 SPS/PPS');
+
+  const audioConfig = await audioConfigPromise;
+  assert.equal(audioConfig.codec, 'opus');
+  assert.equal(audioConfig.sampleRate, 48_000);
+  assert.equal(audioConfig.channels, 2);
+  assert.equal(audioConfig.description, Buffer.from('OpusHead-test').toString('base64'));
+  const audioEvent = await audioPacketPromise;
+  assert.equal(audioEvent.pts, 20_000);
+  assert.deepEqual([...audioEvent.data], [0xf8, 0xff, 0xfe]);
 
   assert.equal(session.sendControl(Buffer.from([5])), true);
   await new Promise((resolve) => setTimeout(resolve, 100));

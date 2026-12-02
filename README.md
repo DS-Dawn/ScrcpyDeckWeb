@@ -1,8 +1,8 @@
 # Scrcpy Deck · Web 多设备控制台
 
-在浏览器里扫码连接、实时投屏并控制多台 Android 设备。视频采集与 H.264 编码完全复用官方
-[scrcpy-server](https://github.com/Genymobile/scrcpy)，Node.js 只负责 ADB 隧道、协议解帧、WebSocket
-转发和多设备会话管理；**不做服务端转码，不引入 WebRTC，不修改 Android 端代码**。
+在浏览器里扫码连接、实时投屏并控制多台 Android 设备。视频采集、H.264 编码和 Opus 音频
+完全复用官方 [scrcpy-server](https://github.com/Genymobile/scrcpy)，Node.js 只负责 ADB 隧道、
+协议解帧、WebSocket 转发和多设备会话管理；**不做服务端转码，不引入 WebRTC，不修改 Android 端代码**。
 
 > 已在 Redmi K60 / Android 15 / adb 37.0.3 / Chrome 上完成真实设备投屏、鼠标触摸和按键注入验证。
 
@@ -16,6 +16,8 @@
 - `adb forward tcp:0 localabstract:scrcpy` 自动分配本地端口
 - 服务端解析 scrcpy 的 codec/frame 元数据，把完整 H.264 access unit 转发给浏览器
 - WebCodecs `VideoDecoder` + Canvas 实时渲染，`avc: { format: "annexb" }`
+- scrcpy `audio=true` 采集手机系统输出，Opus 48 kHz 立体声通过 WebSocket 转发；
+  浏览器用 `AudioDecoder` 解码、`AudioContext` 播放，只在打开控制页时出声
 - 鼠标点击/拖拽 → Android 触摸事件，滚轮 → 滚动事件
 - 键盘输入、返回/主屏/最近任务/音量/电源/旋转/通知栏快捷操作
 
@@ -200,6 +202,15 @@ SHA-256：
 - 普通控制模式也减少了留白，画面比之前更大。
 
 手机横屏时画面会接近显示器比例，放大效果最明显；可以先点工具栏的旋转按钮让手机横屏。
+
+### 声音
+
+- 声音来自手机**系统输出**（视频、音乐、游戏），不是电脑麦克风，也不会录进服务端。
+- 只有打开某个设备的控制页时才会播放该设备的声音；回到设备列表会停止，避免多设备混音。
+- 控制页右上角和影院模式浮动栏都有静音按钮。
+- 如果听不到声音，先点一下画面或静音按钮（浏览器要求用户交互后才能启动音频），
+  再检查浏览器标签是否静音、系统输出设备、手机媒体音量。
+- 仅 Chrome / Edge 等支持 WebCodecs `AudioDecoder` 的 Chromium 浏览器支持声音。
 
 ## 常用操作
 

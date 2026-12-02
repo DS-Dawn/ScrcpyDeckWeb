@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import net from 'node:net';
 import fs from 'node:fs';
 import * as adbApi from './adb.js';
-import { VideoDemuxer } from './protocol.js';
+import { AudioDemuxer, VideoDemuxer } from './protocol.js';
 import { config as defaultConfig, jarExists } from './config.js';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,8 +40,15 @@ export class ScrcpySession extends EventEmitter {
     this._startPromise = null;
     this._child = null;
     this._videoSocket = null;
+    this._audioSocket = null;
     this._controlSocket = null;
     this._demux = null;
+    this._audioDemux = null;
+    this.audioHeader = null;
+    this.audioDescription = null;
+    this._audioBytesReceived = 0;
+    this._audioPacketsReceived = 0;
+    this._audioDisabled = false;
     this._stopping = false;
     this._keyframeRequested = false;
     this._lastKeyframeRequest = 0;
@@ -64,6 +71,8 @@ export class ScrcpySession extends EventEmitter {
       lastFrameAt: this.lastFrameAt,
       bytesReceived: this._bytesReceived,
       packetsReceived: this._packetsReceived,
+      audio: Boolean(this.audioHeader),
+      audioPacketsReceived: this._audioPacketsReceived,
     };
   }
 
@@ -89,6 +98,12 @@ export class ScrcpySession extends EventEmitter {
     this._packetsReceived = 0;
     this._bytesReceived = 0;
     this.lastFrameAt = null;
+    this.audioHeader = null;
+    this.audioDescription = null;
+    this._audioBytesReceived = 0;
+    this._audioPacketsReceived = 0;
+    this._audioDisabled = false;
+    this._audioDemux = null;
     this._setState('starting');
 
     const deadline = Date.now() + this.options.sessionStartTimeoutMs;
@@ -113,7 +128,10 @@ export class ScrcpySession extends EventEmitter {
       const connection = await this._openSockets(deadline);
       this._demux = connection.demux;
       this._videoSocket = connection.video;
+      this._audioDemux = connection.audioDemux;
+      this._audioSocket = connection.audio;
       this.header = connection.header;
+      this.audioHeader = connection.audioHeader;
       this._attachControlSocket(connection.control);
       this._setState('starting');
       this._attachVideoStream(connection.pendingEvents);
@@ -121,6 +139,8 @@ export class ScrcpySession extends EventEmitter {
       this.startedAt = Date.now();
       this._setState('streaming');
       this.emit('video-config', this.header);
+      if (this.audioHeader) this.emit('audio-config', this.audioConfig());
+      this._attachAudioStream(connection.audioPendingEvents);
       // The encoder may have emitted its initial IDR while we were connecting
       // the control socket. Ask for a fresh config + IDR for deterministic join.
       this.requestKeyframe(true);
@@ -149,7 +169,9 @@ export class ScrcpySession extends EventEmitter {
   _spawnServer() {
     const argsText = [
       'tunnel_forward=true',
-      'audio=false',
+      'audio=true',
+      'audio_codec=opus',
+      'audio_source=output',
       'control=true',
       'video=true',
       'video_codec=h264',
@@ -230,19 +252,49 @@ export class ScrcpySession extends EventEmitter {
       this._assertHealthy();
       attempts += 1;
       let video = null;
+      let audio = null;
       let control = null;
       try {
         video = await this._connectTcp(deadline, '视频');
+        // scrcpy-server accepts the video socket first, then audio, then
+        // control. All three must be connected before it writes the headers.
+        audio = await this._connectTcp(deadline, '音频');
         control = await this._connectTcp(deadline, '控制');
         const demux = new VideoDemuxer();
         const { header, pendingEvents } = await this._readVideoHeader(video, demux, deadline);
+
+        let audioDemux = null;
+        let audioHeader = null;
+        let audioPendingEvents = [];
+        try {
+          audioDemux = new AudioDemuxer();
+          const audioInfo = await this._readAudioHeader(audio, audioDemux, deadline);
+          audioHeader = audioInfo.header;
+          audioPendingEvents = audioInfo.pendingEvents;
+        } catch (audioError) {
+          this._audioDisabled = true;
+          this.options.log?.(`[session:${this.serial}] 音频不可用: ${audioError.message}`);
+        }
+
         this.options.log?.(
-          `[session:${this.serial}] sockets ready after ${attempts} attempt(s): ${header.width}x${header.height}`,
+          `[session:${this.serial}] sockets ready after ${attempts} attempt(s): ${header.width}x${header.height}` +
+            (audioHeader ? ' + audio' : ''),
         );
-        return { video, control, demux, header, pendingEvents };
+        return {
+          video,
+          audio,
+          control,
+          demux,
+          header,
+          pendingEvents,
+          audioDemux,
+          audioHeader,
+          audioPendingEvents,
+        };
       } catch (error) {
         lastError = error;
         video?.destroy();
+        audio?.destroy();
         control?.destroy();
         if (this._stopping) throw error;
         await delay(180);
@@ -335,6 +387,53 @@ export class ScrcpySession extends EventEmitter {
     });
   }
 
+  _readAudioHeader(socket, demux, deadline) {
+    return new Promise((resolve, reject) => {
+      const pendingEvents = [];
+      const timeout = Math.max(1_000, Math.min(5_000, deadline - Date.now()));
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        socket.off('data', onData);
+        socket.off('error', onError);
+        socket.off('close', onClose);
+      };
+      const finish = (error, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) {
+          reject(error);
+          return;
+        }
+        socket.pause();
+        resolve(value);
+      };
+      const onData = (chunk) => {
+        let events;
+        try {
+          events = demux.push(chunk);
+        } catch (error) {
+          finish(error);
+          return;
+        }
+        for (const event of events) {
+          if (event.type === 'header') {
+            finish(null, { header: demux.header, pendingEvents });
+            return;
+          }
+          pendingEvents.push(event);
+        }
+      };
+      const onError = (error) => finish(error);
+      const onClose = () => finish(new Error('音频 socket 在收到编码头之前关闭'));
+      const timer = setTimeout(() => finish(new Error('等待 scrcpy 音频编码头超时')), timeout);
+      socket.on('data', onData);
+      socket.once('error', onError);
+      socket.once('close', onClose);
+    });
+  }
+
   _attachControlSocket(socket) {
     this._controlSocket = socket;
     // The control socket is bidirectional; consume device messages so the
@@ -369,6 +468,66 @@ export class ScrcpySession extends EventEmitter {
       }
     });
     this._videoSocket.resume();
+  }
+
+  audioConfig() {
+    if (!this.audioHeader) return null;
+    return {
+      ...this.audioHeader,
+      description: this.audioDescription ? this.audioDescription.toString('base64') : null,
+    };
+  }
+
+  _attachAudioStream(pendingEvents = []) {
+    const socket = this._audioSocket;
+    if (!socket) return;
+    if (!this.audioHeader || !this._audioDemux) {
+      this._audioDisabled = true;
+      socket.on('data', () => {});
+      socket.on('error', () => {});
+      socket.on('close', () => {});
+      socket.resume();
+      return;
+    }
+
+    for (const event of pendingEvents) this._handleAudioEvent(event);
+    socket.on('data', (chunk) => this._onAudioData(chunk));
+    socket.on('error', (error) => {
+      this._audioDisabled = true;
+      this.options.log?.(`[session:${this.serial}] 音频 socket 错误: ${error.message}`);
+    });
+    socket.on('close', () => {
+      this._audioDisabled = true;
+      if (!this._stopping && this.state === 'streaming') {
+        this.options.log?.(`[session:${this.serial}] 音频 socket 已关闭`);
+      }
+    });
+    socket.resume();
+  }
+
+  _onAudioData(chunk) {
+    if (this._audioDisabled || !this._audioDemux) return;
+    this._audioBytesReceived += chunk.length;
+    let events;
+    try {
+      events = this._audioDemux.push(chunk);
+    } catch (error) {
+      this._audioDisabled = true;
+      this.options.log?.(`[session:${this.serial}] 音频流解析失败: ${error.message}`);
+      return;
+    }
+    for (const event of events) this._handleAudioEvent(event);
+  }
+
+  _handleAudioEvent(event) {
+    if (event.type === 'packet' && event.config) {
+      this.audioDescription = Buffer.from(event.data);
+      if (this.state === 'streaming') this.emit('audio-config', this.audioConfig());
+      return;
+    }
+    if (event.type !== 'packet') return;
+    this._audioPacketsReceived += 1;
+    if (this.state === 'streaming') this.emit('audio-packet', event);
   }
 
   _onVideoData(chunk) {
@@ -460,15 +619,19 @@ export class ScrcpySession extends EventEmitter {
     const child = this._child;
     this._child = null;
     const video = this._videoSocket;
+    const audio = this._audioSocket;
     const control = this._controlSocket;
     this._videoSocket = null;
+    this._audioSocket = null;
     this._controlSocket = null;
     this._demux = null;
+    this._audioDemux = null;
 
     if (video) {
       video.removeListener('data', this._boundVideoData);
       video.destroy();
     }
+    if (audio) audio.destroy();
     if (control) control.destroy();
     if (child) {
       try {
