@@ -5,6 +5,7 @@ import { PairingManager, normalizeName } from '../src/PairingManager.js';
 test('normalizes mDNS instance names', () => {
   assert.equal(normalizeName('Studio-ABC'), 'studio-abc');
   assert.equal(normalizeName('studio-abc.'), 'studio-abc');
+  assert.equal(normalizeName('"studio-abc"'), 'studio-abc');
 });
 
 test('generates a scannable QR payload and cleans up mDNS', async () => {
@@ -101,7 +102,7 @@ test('mDNS pairing state machine pairs and connects using the advertised ports',
   }
 });
 
-test('pairs with an earlier QR that the phone is still advertising', async () => {
+test('ignores an earlier QR and pairs only with the current one', async () => {
   const calls = [];
   const device = {
     serial: '10.0.0.2:40551',
@@ -136,11 +137,6 @@ test('pairs with an earlier QR that the phone is still advertising', async () =>
   manager.createdAt = Date.now();
   manager.expiresAt = Date.now() + 30_000;
   manager._runId = 1;
-  manager._qrSessions.set('studio-oldqr', {
-    name: 'studio-oldqr',
-    password: 'oldpassword',
-    expiresAt: Date.now() + 60_000,
-  });
 
   try {
     manager._registerService('connect', {
@@ -155,13 +151,22 @@ test('pairs with an earlier QR that the phone is still advertising', async () =>
       port: 37123,
       source: 'test',
     });
+    assert.equal(manager.phase, 'preparing');
+    assert.equal(calls.length, 0, 'must not pair with a stale QR service');
+
+    manager._registerService('pairing', {
+      name: 'studio-newqr',
+      host: '10.0.0.2',
+      port: 37124,
+      source: 'test',
+    });
 
     const deadline = Date.now() + 5_000;
     while (manager.phase !== 'connected' && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.equal(manager.phase, 'connected');
-    assert.deepEqual(calls[0], ['pair', '10.0.0.2', 37123, 'oldpassword']);
+    assert.deepEqual(calls[0], ['pair', '10.0.0.2', 37124, 'newpassword']);
   } finally {
     await manager.stop();
   }

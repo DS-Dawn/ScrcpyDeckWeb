@@ -8,13 +8,6 @@ import { config as defaultConfig } from './config.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// A phone can keep advertising the pairing service of a QR that was generated
-// during an earlier attempt (the user retried while the phone was still
-// spinning). Keep recent QR passwords around briefly so that scan can still be
-// completed instead of deadlocking both sides.
-const QR_SESSION_GRACE_MS = 5 * 60_000;
-const MAX_QR_SESSIONS = 16;
-
 function randomToken(length = 10) {
   const alphabet = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const bytes = randomBytes(length);
@@ -24,7 +17,12 @@ function randomToken(length = 10) {
 }
 
 function normalizeName(name) {
-  return String(name || '').replace(/\.$/, '').trim().toLowerCase();
+  return String(name || '')
+    .trim()
+    .replace(/^"(.*)"$/, '$1')
+    .replace(/\.$/, '')
+    .trim()
+    .toLowerCase();
 }
 
 function sameHost(a, b) {
@@ -79,7 +77,6 @@ export class PairingManager extends EventEmitter {
     this._connectBrowser = null;
     this._pairServices = new Map();
     this._connectServices = new Map();
-    this._qrSessions = new Map();
     this._warnedPairNames = new Set();
     this._attemptedPairEndpoints = new Set();
     this._attemptedConnectEndpoints = new Set();
@@ -156,16 +153,6 @@ export class PairingManager extends EventEmitter {
     this.serviceName = this.name;
     this.password = randomToken(12);
     this.qrPayload = `WIFI:T:ADB;S:${this.name};P:${this.password};;`;
-
-    // Remember this QR for a short grace period. If the user retries while the
-    // phone is still showing the previous pairing dialog, the phone keeps
-    // advertising the old service name; we can still finish that handshake.
-    this._pruneQrSessions();
-    this._qrSessions.set(normalizeName(this.name), {
-      name: this.name,
-      password: this.password,
-      expiresAt: Date.now() + QR_SESSION_GRACE_MS,
-    });
     this._set('preparing', '正在启动局域网发现…');
 
     // Start discovery first. Do not await anything that depends on the QR.
@@ -265,26 +252,25 @@ export class PairingManager extends EventEmitter {
       this._pairServices.set(key, service);
       this.log(`[pairing] 发现配对服务 ${service.name} ${service.host}:${service.port}`);
 
-      const session = this._findQrSession(service.name);
-      if (!session) {
+      if (normalizeName(service.name) !== normalizeName(this.name)) {
         const serviceKey = normalizeName(service.name);
         if (!this._warnedPairNames.has(serviceKey)) {
           this._warnedPairNames.add(serviceKey);
           this.log(
-            `[pairing] 配对服务名与当前二维码不一致: ${service.name} ≠ ${this.name}。` +
-              '手机上可能还停留在上一次配对，请关闭手机配对弹窗，回到本页重新扫描最新二维码。',
+            `[pairing] 忽略旧二维码的配对服务: ${service.name} ${service.host}:${service.port} ` +
+              `(当前二维码 ${this.name})。请在手机上关闭旧配对弹窗，重新扫描当前二维码。`,
           );
           if (this.phase === 'waiting') {
-            this._set('waiting', '检测到上一次配对的残留服务，请关闭手机配对弹窗后重新扫码');
+            this._set('waiting', '已忽略上一次配对的残留服务，请扫描当前二维码');
             this.emit(
               'warning',
-              '检测到上一次配对的残留服务。请先在手机上关闭配对弹窗，再重新扫描当前二维码。',
+              '检测到上一次配对的残留服务，已忽略。请先在手机上关闭配对弹窗，再重新扫描当前二维码。',
             );
           }
         }
         return;
       }
-      this._attemptPair(service, session.password);
+      this._attemptPair(service);
     } else {
       if (this._connectServices.has(key)) return;
       this._connectServices.set(key, service);
@@ -293,30 +279,6 @@ export class PairingManager extends EventEmitter {
         this._tryConnectServices();
       }
     }
-  }
-
-  _pruneQrSessions(now = Date.now()) {
-    for (const [key, session] of this._qrSessions) {
-      if (!session || session.expiresAt <= now) this._qrSessions.delete(key);
-    }
-    if (this._qrSessions.size <= MAX_QR_SESSIONS) return;
-    const oldest = [...this._qrSessions.entries()].sort((a, b) => a[1].expiresAt - b[1].expiresAt);
-    for (const [key] of oldest.slice(0, this._qrSessions.size - MAX_QR_SESSIONS)) {
-      this._qrSessions.delete(key);
-    }
-  }
-
-  _findQrSession(name) {
-    this._pruneQrSessions();
-    const key = normalizeName(name);
-    const stored = this._qrSessions.get(key);
-    if (stored) return stored;
-    // Tests and callers that set name/password directly do not populate the
-    // history map; the current QR is still a valid session.
-    if (key === normalizeName(this.name) && this.password) {
-      return { name: this.name, password: this.password, expiresAt: Infinity };
-    }
-    return null;
   }
 
   async _pollAdbMdns() {
@@ -337,13 +299,12 @@ export class PairingManager extends EventEmitter {
     }
   }
 
-  async _attemptPair(service, password = this.password) {
+  async _attemptPair(service) {
     if (!this.active || this._pairingInFlight) return;
     // `preparing` is valid: adb's mDNS poll runs while the QR PNG is still
-    // being encoded, and a phone may already be advertising (for example when
-    // the user retries while the previous pairing dialog is still open).
+    // being encoded.
     if (!['preparing', 'waiting', 'pairing'].includes(this.phase)) return;
-    if (!password) return;
+    if (!this.password) return;
     const endpoint = `${service.host}:${service.port}`;
     if (this._attemptedPairEndpoints.has(endpoint) && this.phase !== 'waiting') return;
     this._attemptedPairEndpoints.add(endpoint);
@@ -351,23 +312,13 @@ export class PairingManager extends EventEmitter {
     this._pairingInFlight = true;
     this.host = service.host;
     this.pairingPort = service.port;
-    const sameName = normalizeName(service.name) === normalizeName(this.name);
-    if (!sameName) {
-      this.log(`[pairing] 手机仍停留在较早的二维码 ${service.name}，使用对应的配对码继续`);
-      this.name = service.name;
-      this.serviceName = service.name;
-      this.password = password;
-    }
-    this._set(
-      'pairing',
-      sameName ? '已发现手机，正在配对…' : '已发现手机（上一次二维码），正在配对…',
-    );
+    this._set('pairing', '已发现手机，正在配对…');
     const runId = this._runId;
     let lastError = null;
 
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       try {
-        await this.adb.pairDevice(service.host, service.port, password);
+        await this.adb.pairDevice(service.host, service.port, this.password);
         lastError = null;
         break;
       } catch (error) {
@@ -678,7 +629,6 @@ export class PairingManager extends EventEmitter {
     clearTimeout(this._connectTimer);
     clearTimeout(this._cleanupTimer);
     clearInterval(this._connectRetryTimer);
-    this._qrSessions.clear();
     await this._shutdownMdns();
   }
 }
