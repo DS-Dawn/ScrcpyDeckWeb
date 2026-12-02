@@ -39,7 +39,7 @@ const props = defineProps({
 const store = useConsoleStore();
 const overlayRef = ref(null);
 const canvasRef = ref(null);
-const isFullscreen = ref(false);
+const immersive = ref(false);
 const viewport = reactive({
   width: window.innerWidth,
   height: window.innerHeight,
@@ -70,8 +70,8 @@ const aspectRatio = computed(() => screenWidth.value / screenHeight.value);
 
 const phoneStyle = computed(() => {
   const compact = viewport.width < 860;
-  const horizontalPadding = compact ? 32 : 330;
-  const verticalPadding = compact ? 245 : 190;
+  const horizontalPadding = compact ? 24 : 240;
+  const verticalPadding = compact ? 150 : 150;
   const maxWidth = Math.max(220, viewport.width - horizontalPadding);
   const maxHeight = Math.max(300, viewport.height - verticalPadding);
   let width = maxWidth;
@@ -83,6 +83,24 @@ const phoneStyle = computed(() => {
   return {
     width: `${Math.round(width)}px`,
     height: `${Math.round(height)}px`,
+  };
+});
+
+// Cinema mode: fit the video to the largest rectangle that still preserves
+// the phone's aspect ratio. The wrapper (not the canvas) is letterboxed, so
+// pointer coordinates continue to map exactly onto the video area.
+const cinemaStyle = computed(() => {
+  const vw = Math.max(1, viewport.width);
+  const vh = Math.max(1, viewport.height);
+  let width = vw;
+  let height = width / aspectRatio.value;
+  if (height > vh) {
+    height = vh;
+    width = height * aspectRatio.value;
+  }
+  return {
+    width: `${Math.max(1, Math.floor(width))}px`,
+    height: `${Math.max(1, Math.floor(height))}px`,
   };
 });
 
@@ -250,6 +268,11 @@ function sendNotificationPanel() {
 }
 
 function onKeyDown(event) {
+  if (event.key === 'Escape' && immersive.value) {
+    event.preventDefault();
+    exitImmersive();
+    return;
+  }
   if (!canControl.value) return;
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.target instanceof HTMLElement) {
@@ -321,22 +344,35 @@ function onResize() {
 }
 
 function onFullscreenChange() {
-  isFullscreen.value = Boolean(document.fullscreenElement);
+  if (!document.fullscreenElement && immersive.value) immersive.value = false;
   onResize();
 }
 
+function exitImmersive() {
+  immersive.value = false;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+
 async function toggleFullscreen() {
+  if (immersive.value) {
+    exitImmersive();
+    return;
+  }
+  immersive.value = true;
+  onResize();
   try {
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else await overlayRef.value?.requestFullscreen();
+    await overlayRef.value?.requestFullscreen?.();
   } catch {
-    store.pushToast('warn', '浏览器未允许进入全屏');
+    // Page-level cinema mode still works if the browser rejects the
+    // Fullscreen API (embedded webviews, iframe permissions, etc.).
+    store.pushToast('warn', '浏览器未允许全屏，已切换到页面内影院模式');
   }
 }
 
 function close() {
   releaseAllKeys();
   pointer.down = false;
+  immersive.value = false;
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   store.closeControl();
 }
@@ -367,7 +403,12 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div ref="overlayRef" class="control-overlay" @contextmenu="onContextMenu">
+    <div
+      ref="overlayRef"
+      class="control-overlay"
+      :class="{ immersive }"
+      @contextmenu="onContextMenu"
+    >
       <header class="control-head">
         <button class="control-back" @click="close">
           <ArrowLeft :size="18" />
@@ -387,6 +428,9 @@ onBeforeUnmount(() => {
           <span class="head-chip"><Wifi :size="13" /> {{ connectionLabel }}</span>
           <span class="head-chip mono">{{ resolutionLabel }}</span>
           <span class="head-chip mono">{{ stats?.fps || 0 }} FPS</span>
+          <button class="head-icon" title="影院模式（放大画面）" @click="toggleFullscreen">
+            <Maximize2 :size="17" />
+          </button>
           <button class="head-icon" title="重新连接" @click="store.reconnectDevice(device.serial)">
             <RotateCcw :size="17" />
           </button>
@@ -394,14 +438,14 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <div class="control-body">
-        <div class="stage-column">
-          <div class="phone-shell" :style="phoneStyle">
-            <div class="phone-screen">
+      <div class="control-body" :class="{ immersive }">
+        <div class="stage-column" :class="{ immersive }">
+          <div class="phone-shell" :class="{ cinema: immersive }" :style="immersive ? cinemaStyle : phoneStyle">
+            <div class="phone-screen" :class="{ cinema: immersive }">
               <canvas
                 ref="canvasRef"
                 class="control-canvas"
-                :class="{ 'input-ready': canControl }"
+                :class="{ 'input-ready': canControl, cinema: immersive }"
                 @pointerdown="onPointerDown"
                 @pointermove="onPointerMove"
                 @pointerup="endPointer($event)"
@@ -487,10 +531,14 @@ onBeforeUnmount(() => {
               <Bell :size="19" />
               <span class="tool-tip">通知面板</span>
             </button>
-            <button class="tool-button" :title="isFullscreen ? '退出全屏' : '全屏'" @click="toggleFullscreen">
-              <Minimize2 v-if="isFullscreen" :size="19" />
+            <button
+              class="tool-button"
+              :title="immersive ? '退出影院模式' : '影院模式（放大画面）'"
+              @click="toggleFullscreen"
+            >
+              <Minimize2 v-if="immersive" :size="19" />
               <Maximize2 v-else :size="19" />
-              <span class="tool-tip">{{ isFullscreen ? '退出全屏' : '全屏' }}</span>
+              <span class="tool-tip">{{ immersive ? '退出影院模式' : '影院模式' }}</span>
             </button>
           </div>
 
@@ -499,6 +547,21 @@ onBeforeUnmount(() => {
             <span>{{ canControl ? 'LIVE' : 'WAIT' }}</span>
           </div>
         </aside>
+      </div>
+
+      <div v-if="immersive" class="cinema-bar">
+        <span class="cinema-name">{{ device.model || device.serial }}</span>
+        <span class="cinema-fps">{{ stats?.fps || 0 }} FPS</span>
+        <button class="cinema-button" title="旋转屏幕" @click="sendRotate">
+          <RotateCw :size="17" />
+        </button>
+        <button class="cinema-button" title="返回键" @click="sendBack">
+          <ArrowLeft :size="17" />
+        </button>
+        <button class="cinema-button exit" title="退出影院模式 (Esc)" @click="exitImmersive">
+          <Minimize2 :size="17" />
+          <span>退出</span>
+        </button>
       </div>
     </div>
   </Teleport>

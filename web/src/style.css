@@ -1991,6 +1991,107 @@ code,
   inset: 0;
   z-index: 2;
 }
+
+/* Cinema / theater mode: hide the dashboard chrome and let the video use the
+   largest possible screen area while preserving the phone aspect ratio. */
+.control-overlay.immersive {
+  background: #000;
+}
+.control-overlay.immersive::before {
+  display: none;
+}
+.control-overlay.immersive .control-head,
+.control-overlay.immersive .tool-rail,
+.control-overlay.immersive .control-hints {
+  display: none;
+}
+.control-body.immersive {
+  align-items: stretch;
+  justify-content: center;
+  padding: 0;
+  gap: 0;
+}
+.stage-column.immersive {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  gap: 0;
+}
+.phone-shell.cinema {
+  padding: 0;
+  border-radius: 0;
+  background: #000;
+  box-shadow: none;
+  transition: none;
+}
+.phone-shell.cinema::before,
+.phone-shell.cinema::after {
+  display: none;
+}
+.phone-screen.cinema {
+  border-radius: 0;
+}
+.control-overlay.immersive .control-canvas {
+  cursor: default;
+}
+.cinema-bar {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: calc(100vw - 32px);
+  padding: 6px 7px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(8, 11, 14, 0.7);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  opacity: 0.72;
+  transition: opacity 160ms ease;
+}
+.cinema-bar:hover {
+  opacity: 1;
+}
+.cinema-name {
+  max-width: 180px;
+  overflow: hidden;
+  color: var(--text-soft);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cinema-fps {
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  white-space: nowrap;
+}
+.cinema-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cinema-button:hover {
+  color: var(--lime);
+  background: var(--lime-soft);
+  border-color: rgba(184, 243, 107, 0.16);
+}
+.cinema-button.exit {
+  color: var(--text);
+}
 .control-hints {
   display: flex;
   align-items: center;
@@ -2388,6 +2489,15 @@ code,
   }
   .phone-screen {
     border-radius: 14px;
+  }
+  .cinema-bar {
+    top: 8px;
+    right: 8px;
+    padding: 5px 6px;
+  }
+  .cinema-name,
+  .cinema-fps {
+    display: none;
   }
 }
 
