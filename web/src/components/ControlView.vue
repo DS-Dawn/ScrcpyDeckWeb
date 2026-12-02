@@ -5,6 +5,7 @@ import {
   Bell,
   House,
   Keyboard,
+  LoaderCircle,
   Maximize2,
   Minimize2,
   MousePointer2,
@@ -62,6 +63,7 @@ const stats = computed(() => streamManager.stats[props.device.serial] || null);
 const sessionState = computed(() => props.device.session?.state || 'idle');
 const canControl = computed(() => props.device.online && sessionState.value === 'streaming');
 const hasFrame = computed(() => Boolean(stats.value?.lastFrameAt));
+const reconnecting = computed(() => store.isReconnecting(props.device.serial));
 
 const screenWidth = computed(
   () => stats.value?.width || props.device.session?.width || 1080,
@@ -129,7 +131,12 @@ const connectionLabel = computed(() =>
   props.device.connection === 'wifi' ? 'Wi-Fi' : props.device.connection === 'emulator' ? '模拟器' : 'USB',
 );
 const placeholder = computed(() => {
-  if (!props.device.online) return '设备已离线，请返回设备列表重新连接。';
+  if (!props.device.online) {
+    if (reconnecting.value) return '正在唤醒无线调试并重新连接…';
+    return props.device.connection === 'wifi'
+      ? '锁屏后无线调试可能被系统休眠。请解锁手机，确认无线调试仍开启，然后点“重新连接”。'
+      : '设备已离线，请检查数据线后点“重新连接”。';
+  }
   if (props.device.session?.error) return props.device.session.error;
   if (stats.value?.error) return stats.value.error;
   if (sessionState.value === 'starting') return '正在启动视频会话，请稍候…';
@@ -468,8 +475,14 @@ onBeforeUnmount(() => {
           <button class="head-icon" title="影院模式（放大画面）" @click="toggleFullscreen">
             <Maximize2 :size="17" />
           </button>
-          <button class="head-icon" title="重新连接" @click="store.reconnectDevice(device.serial)">
-            <RotateCcw :size="17" />
+          <button
+            class="head-icon"
+            :disabled="reconnecting"
+            :title="reconnecting ? '正在重新连接…' : '重新连接'"
+            @click="store.reconnectDevice(device.serial)"
+          >
+            <LoaderCircle v-if="reconnecting" :size="17" class="spin" />
+            <RotateCcw v-else :size="17" />
           </button>
           <button class="head-icon" title="关闭控制" @click="close"><X :size="18" /></button>
         </div>
@@ -490,7 +503,10 @@ onBeforeUnmount(() => {
                 @wheel.prevent="onWheel"
               ></canvas>
 
-              <div v-if="!hasFrame" class="control-placeholder">
+              <div
+                v-if="!hasFrame || !device.online || sessionBadge.tone === 'error'"
+                class="control-placeholder"
+              >
                 <span class="placeholder-loader" :class="{ error: sessionBadge.tone === 'error' }">
                   <RotateCcw v-if="sessionBadge.tone === 'error'" :size="28" />
                   <span v-else class="loader-ring"><span></span></span>
@@ -500,10 +516,12 @@ onBeforeUnmount(() => {
                 <button
                   v-if="sessionBadge.tone === 'error'"
                   class="primary-button small"
+                  :disabled="reconnecting"
                   @click="store.reconnectDevice(device.serial)"
                 >
-                  <RotateCcw :size="14" />
-                  重新连接
+                  <LoaderCircle v-if="reconnecting" :size="14" class="spin" />
+                  <RotateCcw v-else :size="14" />
+                  {{ reconnecting ? '正在重连…' : '重新连接' }}
                 </button>
               </div>
 

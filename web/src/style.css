@@ -842,10 +842,17 @@ code,
   font-size: 9px;
   cursor: pointer;
 }
-.small-action:hover {
+.small-action:hover:not(:disabled) {
   background: var(--lime-soft);
   border-color: var(--lime-line);
   color: var(--lime);
+}
+.small-action:disabled,
+.reconnect-button:disabled,
+.head-icon:disabled,
+.primary-button:disabled {
+  opacity: 0.55;
+  cursor: progress;
 }
 .screen-hud {
   position: absolute;
@@ -982,7 +989,7 @@ code,
   color: var(--muted);
   cursor: pointer;
 }
-.reconnect-button:hover {
+.reconnect-button:hover:not(:disabled) {
   color: var(--lime);
   border-color: var(--lime-line);
   background: var(--lime-soft);

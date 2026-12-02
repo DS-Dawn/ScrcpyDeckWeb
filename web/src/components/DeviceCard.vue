@@ -26,6 +26,7 @@ const stats = computed(() => streamManager.stats[props.device.serial] || null);
 const hasFrame = computed(() => Boolean(stats.value?.lastFrameAt));
 const isOnline = computed(() => props.device.online);
 const isStreaming = computed(() => props.device.session?.state === 'streaming');
+const reconnecting = computed(() => store.isReconnecting(props.device.serial));
 
 const statusInfo = computed(() => {
   const device = props.device;
@@ -52,7 +53,11 @@ const statusInfo = computed(() => {
 const overlayText = computed(() => {
   if (!props.device.online) {
     if (props.device.adbState === 'unauthorized') return '请在手机上允许 USB 调试';
-    return '设备已离线';
+    if (reconnecting.value) return '正在唤醒无线调试并重新连接…';
+    if (props.device.connection === 'wifi') {
+      return '锁屏后无线调试可能被系统休眠。解锁手机后点“重新连接”。';
+    }
+    return '设备已离线，请检查数据线后重新连接。';
   }
   if (props.device.session?.error) return props.device.session.error;
   if (props.device.session?.state === 'starting') return '正在启动 scrcpy-server…';
@@ -140,7 +145,7 @@ onBeforeUnmount(detach);
     <div class="screen-well">
       <canvas ref="canvasRef" class="device-canvas" aria-label="设备实时画面"></canvas>
 
-      <div v-if="!hasFrame" class="screen-placeholder">
+      <div v-if="!hasFrame || !isOnline" class="screen-placeholder">
         <div v-if="!isOnline" class="placeholder-icon">
           <WifiOff :size="28" />
         </div>
@@ -155,12 +160,14 @@ onBeforeUnmount(detach);
         </p>
         <p class="placeholder-copy">{{ overlayText }}</p>
         <button
-          v-if="isOnline && (device.session?.error || stats?.error)"
+          v-if="!isOnline || device.session?.error || stats?.error"
           class="small-action"
+          :disabled="reconnecting"
           @click.stop="reconnect"
         >
-          <RotateCcw :size="13" />
-          重新连接
+          <LoaderCircle v-if="reconnecting" :size="13" class="spin" />
+          <RotateCcw v-else :size="13" />
+          {{ reconnecting ? '正在重连…' : '重新连接' }}
         </button>
       </div>
 
@@ -189,12 +196,14 @@ onBeforeUnmount(detach);
         <span v-if="lastSeen && !isOnline" class="last-seen">{{ lastSeen }}</span>
         <span v-else-if="device.session?.error" class="error-mark"><CircleAlert :size="13" /></span>
         <button
-          v-if="isOnline && (device.session?.error || device.session?.state === 'error')"
+          v-if="!isOnline || device.session?.error || device.session?.state === 'error'"
           class="reconnect-button"
-          title="重新连接"
+          :disabled="reconnecting"
+          :title="reconnecting ? '正在重新连接…' : '重新连接'"
           @click.stop="reconnect"
         >
-          <RotateCcw :size="14" />
+          <LoaderCircle v-if="reconnecting" :size="14" class="spin" />
+          <RotateCcw v-else :size="14" />
         </button>
         <ArrowUpRight v-else class="card-arrow" :size="16" />
       </div>

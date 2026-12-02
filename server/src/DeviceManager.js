@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { ScrcpySession } from './ScrcpySession.js';
 import * as adbApi from './adb.js';
+import { endpointFromSerial, wirelessServiceKey } from './adb.js';
 import { config as defaultConfig, publicHealth } from './config.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -24,6 +25,8 @@ export class DeviceManager extends EventEmitter {
     this.refreshPromise = null;
     this.pollTimer = null;
     this.propsFetches = new Set();
+    this.endpointLookups = new Set();
+    this.reconnects = new Map();
     this.closed = false;
   }
 
@@ -83,12 +86,25 @@ export class DeviceManager extends EventEmitter {
 
     const seen = new Set();
     const now = Date.now();
-    for (const adbDevice of adbDevices) {
-      seen.add(adbDevice.serial);
-      let device = this.devices.get(adbDevice.serial);
+    // Process mDNS serials before `host:port` aliases. If both are present in
+    // one `adb devices` snapshot, this lets the stable serial claim the
+    // endpoint instead of creating a duplicate device card.
+    const orderedDevices = [...adbDevices].sort(
+      (a, b) => Number(Boolean(endpointFromSerial(a.serial))) - Number(Boolean(endpointFromSerial(b.serial))),
+    );
+    for (const adbDevice of orderedDevices) {
+      // A manual `adb connect host:port` returns a transport serial of
+      // `host:port`, while mDNS uses `adb-..._adb-tls-connect._tcp`. Treat
+      // them as one physical device: keep the mDNS serial as the logical id so
+      // an open control page and its subscriptions survive a lock/unlock.
+      const owner = this._findAliasOwner(adbDevice);
+      const logicalSerial = owner?.serial || adbDevice.serial;
+      seen.add(logicalSerial);
+      let device = owner || this.devices.get(adbDevice.serial);
       if (!device) {
         device = {
-          serial: adbDevice.serial,
+          serial: logicalSerial,
+          transportSerial: adbDevice.serial,
           model: null,
           manufacturer: null,
           android: null,
@@ -100,16 +116,26 @@ export class DeviceManager extends EventEmitter {
           lastSeen: adbDevice.state === 'device' ? now : null,
           adbModel: adbDevice.model,
           propsFetched: false,
+          lastHost: null,
+          lastPort: null,
+          endpointLookupAt: 0,
         };
-        this.devices.set(adbDevice.serial, device);
+        this.devices.set(logicalSerial, device);
+      } else if (owner) {
+        // Drop a previously-created `host:port` duplicate, if any.
+        if (adbDevice.serial !== logicalSerial) this.devices.delete(adbDevice.serial);
       }
 
       const wasOnline = device.online;
+      device.transportSerial = adbDevice.serial;
       device.adbState = adbDevice.state;
       device.online = adbDevice.state === 'device';
       device.connection = adbDevice.connection;
       device.adbModel = adbDevice.model || device.adbModel;
-      if (device.online) device.lastSeen = now;
+      if (device.online) {
+        device.lastSeen = now;
+        if (device.connection === 'wifi') this._rememberWirelessEndpoint(device);
+      }
       if (adbDevice.model && !device.model) {
         device.model = adbDevice.model.replaceAll('_', ' ');
       }
@@ -143,7 +169,7 @@ export class DeviceManager extends EventEmitter {
   async _fetchProps(serial) {
     this.propsFetches.add(serial);
     try {
-      const props = await this.adb.getDeviceProps(serial);
+      const props = await this.adb.getDeviceProps(this._transportSerial(serial));
       const device = this.devices.get(serial);
       if (!device) return;
       device.model = props.model ? props.model.replaceAll('_', ' ') : device.model;
@@ -154,6 +180,171 @@ export class DeviceManager extends EventEmitter {
     } finally {
       this.propsFetches.delete(serial);
     }
+  }
+
+  /**
+   * Remember the current mDNS connect endpoint while the phone is online.
+   *
+   * Android often removes the `_adb-tls-connect._tcp` advertisement as soon as
+   * the screen locks. Keeping the last working host/port lets the reconnect
+   * button try it directly after the user unlocks the phone, without waiting
+   * for a fresh mDNS announcement.
+   */
+  async _rememberWirelessEndpoint(device) {
+    const serial = device.serial;
+    if (this.endpointLookups.has(serial)) return;
+    if (Date.now() - (device.endpointLookupAt || 0) < 30_000) return;
+    const fromSerial = endpointFromSerial(device.transportSerial || serial);
+    if (fromSerial) {
+      device.lastHost = fromSerial.host;
+      device.lastPort = fromSerial.port;
+      return;
+    }
+
+    this.endpointLookups.add(serial);
+    device.endpointLookupAt = Date.now();
+    try {
+      const services = await this.adb.listAdbMdnsServices();
+      const key = wirelessServiceKey(serial);
+      const match = services.find(
+        (service) =>
+          service.type === 'adb-tls-connect' &&
+          (!key || wirelessServiceKey(service.name) === key),
+      );
+      if (!match) return;
+      device.lastHost = match.host;
+      device.lastPort = match.port;
+      this.log(`[devices] ${serial} 无线调试端点 ${match.host}:${match.port}`);
+    } catch {
+      // mDNS may be unavailable; reconnect will retry discovery.
+    } finally {
+      this.endpointLookups.delete(serial);
+    }
+  }
+
+  _findAliasOwner(adbDevice) {
+    const endpoint = endpointFromSerial(adbDevice.serial);
+    if (!endpoint) return null;
+    const candidates = [...this.devices.values()].filter(
+      (device) =>
+        device.serial !== adbDevice.serial &&
+        device.connection === 'wifi' &&
+        /\._adb-tls-connect\._tcp\.?$/i.test(device.serial),
+    );
+    return (
+      candidates.find((device) => device.transportSerial === adbDevice.serial) ||
+      candidates.find((device) => device.lastHost === endpoint.host) ||
+      null
+    );
+  }
+
+  _transportSerial(serial) {
+    return this.devices.get(serial)?.transportSerial || serial;
+  }
+
+  _wirelessCandidates(device, services = []) {
+    const candidates = [];
+    const seen = new Set();
+    const add = (host, port) => {
+      if (!host || !port) return;
+      const key = `${host}:${port}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push({ host, port });
+    };
+
+    const fromSerial =
+      endpointFromSerial(device.transportSerial || '') || endpointFromSerial(device.serial);
+    if (fromSerial) add(fromSerial.host, fromSerial.port);
+
+    const key = wirelessServiceKey(device.serial);
+    for (const service of services) {
+      if (service.type !== 'adb-tls-connect') continue;
+      if (key && wirelessServiceKey(service.name) !== key) continue;
+      add(service.host, service.port);
+    }
+    add(device.lastHost, device.lastPort);
+    return candidates;
+  }
+
+  async _waitForOnline(serial, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    do {
+      try {
+        await this.refresh();
+      } catch {
+        // Keep polling; adb may be briefly busy after a reconnect.
+      }
+      const device = this.devices.get(serial);
+      if (device?.online) return device;
+      await sleep(250);
+    } while (Date.now() < deadline);
+    return this.devices.get(serial) || null;
+  }
+
+  /**
+   * Restore the adb transport after Android dropped it (typically wireless
+   * debugging being suspended while the screen is locked).
+   */
+  async _restoreConnection(device) {
+    const serial = device.serial;
+    if (device.connection === 'usb' || device.connection === 'emulator') {
+      await this.adb.reconnectOffline?.().catch?.(() => {});
+      return this._waitForOnline(serial, 2_500);
+    }
+
+    let services = [];
+    try {
+      services = await this.adb.listAdbMdnsServices();
+    } catch {
+      // Fall back to the last known endpoint below.
+    }
+
+    let candidates = this._wirelessCandidates(device, services);
+    if (candidates.length === 0) {
+      // A transport stuck in `offline` can often be revived without knowing
+      // its current port.
+      await this.adb.reconnectOffline?.().catch?.(() => {});
+      const revived = await this._waitForOnline(serial, 1_200);
+      if (revived?.online) return revived;
+      services = await this.adb.listAdbMdnsServices().catch(() => []);
+      candidates = this._wirelessCandidates(device, services);
+    }
+
+    let lastError = null;
+    for (const candidate of candidates) {
+      try {
+        this.log(`[devices] ${serial} 尝试重新连接 ${candidate.host}:${candidate.port}`);
+        await this.adb.connectDevice(candidate.host, candidate.port);
+        const online = await this._waitForOnline(serial, 2_500);
+        if (online?.online) {
+          device.lastHost = candidate.host;
+          device.lastPort = candidate.port;
+          return online;
+        }
+      } catch (error) {
+        lastError = error;
+        this.log(`[devices] ${serial} 重新连接 ${candidate.host}:${candidate.port} 失败: ${error.message}`);
+      }
+    }
+
+    // Last attempt: kick any transport adb still remembers as offline.
+    await this.adb.reconnectOffline?.().catch?.(() => {});
+    const revived = await this._waitForOnline(serial, 1_500);
+    if (revived?.online) return revived;
+
+    if (lastError) this.log(`[devices] ${serial} 自动恢复失败: ${lastError.message}`);
+    return revived;
+  }
+
+  _reconnectHint(device) {
+    if (device?.adbState === 'unauthorized') {
+      return '手机尚未授权 USB 调试。请解锁手机并在弹窗中点“允许”，然后重试。';
+    }
+    if (device?.connection === 'wifi') {
+      return '手机仍不可达。锁屏后 Android 可能暂停无线调试；请点亮并解锁手机，确认“无线调试”仍开启，再点“重新连接”。';
+    }
+    return '设备仍不在线。请检查 USB 数据线，或重新插拔后重试。';
   }
 
   _stopSessionForDisconnectedDevice(serial) {
@@ -207,7 +398,9 @@ export class DeviceManager extends EventEmitter {
 
   _createSession(serial) {
     const session = new ScrcpySession({
-      serial,
+      // scrcpy/adb need the real transport serial (`host:port` after a manual
+      // adb connect), while the dashboard keeps the stable mDNS serial.
+      serial: this._transportSerial(serial),
       adb: this.adb,
       options: this.options,
     });
@@ -285,19 +478,35 @@ export class DeviceManager extends EventEmitter {
   async reconnect(serial) {
     const device = this.devices.get(serial);
     if (!device) throw new Error('设备不存在');
-    if (!device.online && device.connection === 'wifi' && serial.includes(':')) {
-      const [host, port] = serial.split(':');
-      try {
-        await this.adb.connectDevice(host, port);
-        await sleep(250);
-        await this.refresh();
-      } catch (error) {
-        throw new Error(`重新连接失败: ${error.message}`);
-      }
-    }
-    const refreshed = this.devices.get(serial);
-    if (!refreshed?.online) throw new Error('设备不在线，请检查无线调试或 USB 连接');
+    if (this.reconnects.has(serial)) return this.reconnects.get(serial);
 
+    const task = this._reconnect(device).finally(() => {
+      this.reconnects.delete(serial);
+    });
+    this.reconnects.set(serial, task);
+    return task;
+  }
+
+  async _reconnect(device) {
+    const serial = device.serial;
+    const idleTimer = this.idleTimers.get(serial);
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      this.idleTimers.delete(serial);
+    }
+
+    if (!device.online) {
+      this.log(`[devices] ${serial} 手动重新连接`);
+      await this._restoreConnection(device);
+    }
+
+    const refreshed = this.devices.get(serial);
+    if (!refreshed?.online) {
+      throw new Error(this._reconnectHint(refreshed || device));
+    }
+
+    // Keep the existing session object: it owns the browser subscribers.
+    // Replacing it would silently stop video for clients already in control.
     const session = this.sessions.get(serial);
     if (session) {
       await session.stop({ silent: true });

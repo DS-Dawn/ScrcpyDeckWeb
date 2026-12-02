@@ -4,11 +4,13 @@ import {
   assertHost,
   assertPort,
   assertSerial,
+  endpointFromSerial,
   parseAdbMdnsOutput,
   parseDevicesOutput,
   parseForwardList,
   parseGetpropOutput,
   pickAddress,
+  wirelessServiceKey,
 } from '../src/adb.js';
 
 test('parses adb devices -l output', () => {
@@ -91,6 +93,20 @@ test('validates serials, hosts and ports', () => {
   assert.throws(() => assertSerial('bad serial'), /非法的设备序列号/);
   assert.throws(() => assertHost('host;rm -rf /'), /非法的设备地址/);
   assert.throws(() => assertPort(70000), /非法的端口/);
+});
+
+test('normalizes wireless serials and resolves reconnect endpoints', () => {
+  assert.equal(
+    wirelessServiceKey('adb-8c4e8ee2-Z5xbK0._adb-tls-connect._tcp'),
+    'adb-8c4e8ee2-z5xbk0',
+  );
+  assert.equal(wirelessServiceKey('"adb-8c4e8ee2-Z5xbK0" (2)'), 'adb-8c4e8ee2-z5xbk0');
+  assert.deepEqual(endpointFromSerial('192.168.1.5:41745'), {
+    host: '192.168.1.5',
+    port: 41745,
+  });
+  assert.deepEqual(endpointFromSerial('[fe80::1]:41745'), { host: 'fe80::1', port: 41745 });
+  assert.equal(endpointFromSerial('adb-8c4e8ee2-Z5xbK0._adb-tls-connect._tcp'), null);
 });
 
 test('picks IPv4 addresses from bonjour services', () => {

@@ -326,6 +326,45 @@ export async function connectDevice(host, port) {
   return { endpoint, output: text };
 }
 
+/**
+ * Ask adb to kick transports stuck in the `offline` state. This is a global
+ * command (adb has no per-serial variant), but it is much cheaper than asking
+ * the user to unplug the cable or toggle wireless debugging.
+ */
+export async function reconnectOffline() {
+  return runAdb(['reconnect', 'offline'], { timeout: 10_000 });
+}
+
+const WIRELESS_SERVICE_SUFFIX = /\._adb-tls-(?:connect|pairing)\._tcp\.?$/i;
+
+/**
+ * Convert either a `adb devices` serial
+ * (`adb-8c4e8ee2-Z5xbK0._adb-tls-connect._tcp`) or an mDNS instance name
+ * (`"adb-8c4e8ee2-Z5xbK0" (2)`) to the same comparison key.
+ */
+export function wirelessServiceKey(value) {
+  return String(value || '')
+    .trim()
+    .replace(WIRELESS_SERVICE_SUFFIX, '')
+    .replace(/^"(.*)"(?:\s+\(\d+\))?$/, '$1')
+    .replace(/\s+\(\d+\)$/, '')
+    .replace(/\.$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+/** Parse `192.168.1.5:41745` (including bracketed IPv6) into host/port. */
+export function endpointFromSerial(serial) {
+  const text = String(serial || '');
+  if (!text.includes(':')) return null;
+  const colon = text.lastIndexOf(':');
+  if (colon <= 0) return null;
+  const host = text.slice(0, colon).replace(/^\[|\]$/g, '');
+  const port = Number.parseInt(text.slice(colon + 1), 10);
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { host, port };
+}
+
 export async function disconnectDevice(endpoint) {
   assertHost(endpoint);
   return runAdb(['disconnect', endpoint], { timeout: 10_000 });

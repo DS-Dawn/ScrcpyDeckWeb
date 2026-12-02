@@ -146,6 +146,9 @@ export class WebSocketHub {
       }
       case 'reconnect': {
         const device = await this.deviceManager.reconnect(message.serial);
+        this._reattachSubscribers(message.serial);
+        this.broadcastJson({ type: 'device', device });
+        this.sendJson(client, { type: 'reconnected', serial: message.serial, device });
         this.broadcastJson({ type: 'toast', level: 'success', message: `${device.model || device.serial} 已重新连接` });
         break;
       }
@@ -226,6 +229,22 @@ export class WebSocketHub {
     this.log(`[ws] subscribe ${serial} (clients=${this.clients.size})`);
     this._sendVideoBootstrap(client, serial, session);
     this._sendAudioConfig(client, serial, session);
+  }
+
+  /**
+   * A disconnect removes DeviceManager's session, but WebSocket clients may
+   * still hold the logical subscription. After a manual reconnect, attach
+   * those clients to the fresh session so control does not silently go dark.
+   */
+  _reattachSubscribers(serial) {
+    const session = this.deviceManager.sessionFor(serial);
+    if (!session) return;
+    for (const client of this.clients.values()) {
+      if (!client.subscriptions.has(serial)) continue;
+      session.addSubscriber(client);
+      this._sendVideoBootstrap(client, serial, session);
+      this._sendAudioConfig(client, serial, session);
+    }
   }
 
   _sendAudioConfig(client, serial, session = this.deviceManager.sessionFor(serial)) {

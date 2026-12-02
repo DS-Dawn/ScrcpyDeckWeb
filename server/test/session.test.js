@@ -52,6 +52,65 @@ class FakeChild extends EventEmitter {
   }
 }
 
+test('ScrcpySession can stop and restart in place for a manual reconnect', async (t) => {
+  const sockets = [];
+  let batch = [];
+  const server = net.createServer((socket) => {
+    sockets.push(socket);
+    socket.on('error', () => {});
+    batch.push(socket);
+    if (batch.length === 3) {
+      const [video, audio] = batch;
+      batch = [];
+      video.write(videoHeader(1080, 1920));
+      audio.write(audioHeader());
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const children = [];
+  const session = new ScrcpySession({
+    serial: 'test-device',
+    adb: {
+      async pushServerJar() {},
+      async createForward() {
+        return port;
+      },
+      async removeForward() {},
+    },
+    options: {
+      sessionStartTimeoutMs: 5_000,
+      spawnProcess: () => {
+        const child = new FakeChild();
+        children.push(child);
+        setImmediate(() => child.stdout.write('[server] INFO: Device: [Test] Phone (Android 15)\n'));
+        return child;
+      },
+      log: () => {},
+    },
+  });
+  t.after(async () => {
+    await session.stop();
+    for (const socket of sockets) socket.destroy();
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  await session.start();
+  assert.equal(session.state, 'streaming');
+  assert.equal(children.length, 1);
+
+  // This is the sequence DeviceManager.reconnect uses for an already-running
+  // session. The old child/socket close events must not fail the new stream.
+  await session.stop({ silent: true });
+  await session.start();
+  assert.equal(session.state, 'streaming');
+  assert.equal(children.length, 2);
+  assert.equal(session.error, null);
+  assert.equal(session.header.width, 1080);
+  assert.equal(session.header.height, 1920);
+});
+
 test('ScrcpySession completes the video+control handshake and streams packets', async (t) => {
   const sockets = [];
   const controlData = [];

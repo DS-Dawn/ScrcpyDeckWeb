@@ -15,9 +15,13 @@ export const useConsoleStore = defineStore('console', () => {
   const latency = ref(null);
   const clock = ref(Date.now());
   const lastError = ref(null);
+  // Serial numbers currently waiting for a manual reconnect result. A Set is
+  // replaced (not mutated) so Vue templates react to additions/removals.
+  const reconnecting = ref(new Set());
 
   const activeSubs = new Set();
   const pendingSubs = new Set();
+  const reconnectTimers = new Map();
   let ws = null;
   let reconnectTimer = null;
   let reconnectAttempts = 0;
@@ -81,6 +85,7 @@ export const useConsoleStore = defineStore('console', () => {
       health.value = null;
       activeSubs.clear();
       pendingSubs.clear();
+      clearAllReconnects();
       stopHeartbeat();
       scheduleReconnect();
     };
@@ -217,12 +222,17 @@ export const useConsoleStore = defineStore('console', () => {
         upsertDevice(message.device);
         pushToast('success', `${message.device?.model || message.device?.serial || '设备'} 已连接`);
         break;
+      case 'reconnected':
+        upsertDevice(message.device);
+        clearReconnect(message.serial || message.device?.serial);
+        break;
       case 'pong':
         if (pingSentAt) latency.value = Date.now() - pingSentAt;
         break;
       case 'error':
         lastError.value = message.message;
         pendingSubs.clear();
+        clearAllReconnects();
         pushToast('error', message.message);
         break;
       default:
@@ -232,6 +242,9 @@ export const useConsoleStore = defineStore('console', () => {
 
   function applyDevices(list) {
     devices.value = [...list];
+    for (const device of list) {
+      if (device?.online) clearReconnect(device.serial);
+    }
     syncSubscriptions();
   }
 
@@ -247,7 +260,28 @@ export const useConsoleStore = defineStore('console', () => {
     } else {
       devices.value.push(device);
     }
+    if (device.online) clearReconnect(device.serial);
     syncSubscriptions();
+  }
+
+  function isReconnecting(serial) {
+    return reconnecting.value.has(serial);
+  }
+
+  function clearReconnect(serial) {
+    if (!serial || !reconnecting.value.has(serial)) return;
+    const next = new Set(reconnecting.value);
+    next.delete(serial);
+    reconnecting.value = next;
+    const timer = reconnectTimers.get(serial);
+    if (timer) clearTimeout(timer);
+    reconnectTimers.delete(serial);
+  }
+
+  function clearAllReconnects() {
+    reconnecting.value = new Set();
+    for (const timer of reconnectTimers.values()) clearTimeout(timer);
+    reconnectTimers.clear();
   }
 
   function syncSubscriptions() {
@@ -275,8 +309,19 @@ export const useConsoleStore = defineStore('console', () => {
   }
 
   function reconnectDevice(serial) {
+    if (!serial || isReconnecting(serial)) return;
+    const next = new Set(reconnecting.value);
+    next.add(serial);
+    reconnecting.value = next;
     pushToast('info', '正在重新连接设备…');
-    sendJson({ type: 'reconnect', serial });
+    if (!sendJson({ type: 'reconnect', serial })) {
+      clearReconnect(serial);
+      return;
+    }
+    // The server can spend up to ~10 s discovering mDNS and waking the
+    // transport. Never leave the button spinning forever if no event arrives.
+    const timer = setTimeout(() => clearReconnect(serial), 20_000);
+    reconnectTimers.set(serial, timer);
   }
 
   function openAddDevice() {
@@ -353,6 +398,8 @@ export const useConsoleStore = defineStore('console', () => {
     selectedDevice,
     latency,
     lastError,
+    reconnecting,
+    isReconnecting,
     onlineCount,
     streamingCount,
     pairingActive,

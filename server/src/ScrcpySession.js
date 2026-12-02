@@ -89,6 +89,10 @@ export class ScrcpySession extends EventEmitter {
     if (this._stopping) {
       this._stopping = false;
     }
+    // `stop()` records "会话已停止" for an in-flight startup. A manual
+    // reconnect starts the same session object again, so clear that tombstone
+    // before the first health check.
+    this._startupError = null;
     this.error = null;
     this.header = null;
     this.cachedConfig = null;
@@ -219,6 +223,10 @@ export class ScrcpySession extends EventEmitter {
       this._onServerLine(this._startupError, true);
     });
     child.on('close', (code) => {
+      // A reconnect stops the old child and immediately starts a new one. The
+      // old process may exit after the new start began; it must not fail the
+      // new session.
+      if (this._child !== child) return;
       this._child = null;
       if (this._stopping) return;
       const detail = this.logLines.slice(-4).join('\n');
@@ -443,12 +451,12 @@ export class ScrcpySession extends EventEmitter {
     // device side never blocks on a full TCP window.
     socket.on('data', () => {});
     socket.on('error', (error) => {
-      if (!this._stopping && this.state === 'streaming') {
+      if (this._controlSocket === socket && !this._stopping && this.state === 'streaming') {
         this._fail(`控制 socket 错误: ${error.message}`);
       }
     });
     socket.on('close', () => {
-      if (!this._stopping && this.state === 'streaming') {
+      if (this._controlSocket === socket && !this._stopping && this.state === 'streaming') {
         this._fail('控制 socket 已关闭');
       }
     });
@@ -459,14 +467,15 @@ export class ScrcpySession extends EventEmitter {
     for (const event of pendingEvents) {
       if (event.type === 'packet') this._handlePacket(event);
     }
-    this._videoSocket.on('data', this._boundVideoData);
-    this._videoSocket.on('error', (error) => {
-      if (!this._stopping && this.state === 'streaming') {
+    const socket = this._videoSocket;
+    socket.on('data', this._boundVideoData);
+    socket.on('error', (error) => {
+      if (this._videoSocket === socket && !this._stopping && this.state === 'streaming') {
         this._fail(`视频 socket 错误: ${error.message}`);
       }
     });
-    this._videoSocket.on('close', () => {
-      if (!this._stopping && this.state === 'streaming') {
+    socket.on('close', () => {
+      if (this._videoSocket === socket && !this._stopping && this.state === 'streaming') {
         this._fail('视频 socket 已关闭');
       }
     });
@@ -496,10 +505,12 @@ export class ScrcpySession extends EventEmitter {
     for (const event of pendingEvents) this._handleAudioEvent(event);
     socket.on('data', (chunk) => this._onAudioData(chunk));
     socket.on('error', (error) => {
+      if (this._audioSocket !== socket) return;
       this._audioDisabled = true;
       this.options.log?.(`[session:${this.serial}] 音频 socket 错误: ${error.message}`);
     });
     socket.on('close', () => {
+      if (this._audioSocket !== socket) return;
       this._audioDisabled = true;
       if (!this._stopping && this.state === 'streaming') {
         this.options.log?.(`[session:${this.serial}] 音频 socket 已关闭`);
