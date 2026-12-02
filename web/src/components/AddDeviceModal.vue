@@ -79,7 +79,12 @@ const remainingText = computed(() => {
   return `${mm}:${ss}`;
 });
 
-const adbMissing = computed(() => store.health && !store.health.adb?.available);
+const adbMissing = computed(
+  () =>
+    store.connection === 'open' &&
+    store.health &&
+    !store.health.adb?.available,
+);
 
 watch(
   () => phase.value,

@@ -75,6 +75,9 @@ export const useConsoleStore = defineStore('console', () => {
     };
     ws.onclose = () => {
       connection.value = 'offline';
+      // Do not keep a stale adb/health snapshot from the previous connection:
+      // it makes the UI claim "adb not installed" while the server is simply down.
+      health.value = null;
       activeSubs.clear();
       pendingSubs.clear();
       stopHeartbeat();
