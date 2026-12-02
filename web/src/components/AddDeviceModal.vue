@@ -113,8 +113,8 @@ function submitManualPair() {
     manualError.value = '请输入手机 IP 地址';
     return;
   }
-  if (!form.pairingPort || !form.password || !form.connectPort) {
-    manualError.value = '请填写配对端口、配对码和连接端口';
+  if (!form.pairingPort || !form.password) {
+    manualError.value = '请填写配对端口和配对码';
     return;
   }
   submitting.value = true;
@@ -122,11 +122,11 @@ function submitManualPair() {
     host: form.host.trim(),
     pairingPort: form.pairingPort,
     password: form.password,
-    connectPort: form.connectPort,
+    connectPort: form.connectPort || null,
   });
   setTimeout(() => {
     submitting.value = false;
-  }, 35_000);
+  }, 60_000);
 }
 
 function submitDirectConnect() {
@@ -276,7 +276,7 @@ onBeforeUnmount(() => {
                   <input v-model="form.host" placeholder="192.168.1.42" autocomplete="off" />
                 </label>
                 <label class="field">
-                  <span>配对端口</span>
+                  <span>配对端口 <em>配对码弹窗里</em></span>
                   <input v-model="form.pairingPort" inputmode="numeric" placeholder="如 37123" />
                 </label>
                 <label class="field">
@@ -284,11 +284,12 @@ onBeforeUnmount(() => {
                   <input v-model="form.password" inputmode="numeric" placeholder="6 位数字" />
                 </label>
                 <label class="field span-2">
-                  <span>连接端口 <em>无线调试主页显示</em></span>
-                  <input v-model="form.connectPort" inputmode="numeric" placeholder="如 40551" />
+                  <span>连接端口 <em>可选，留空自动识别</em></span>
+                  <input v-model="form.connectPort" inputmode="numeric" placeholder="留空即可" />
                 </label>
                 <p class="form-hint span-2">
-                  配对端口在「使用配对码配对设备」弹窗中，连接端口在无线调试主页。两者不同。
+                  只需填写配对端口和配对码。配对成功后会自动通过 mDNS 查找无线调试的连接端口；
+                  自动识别失败时，再填主页显示的端口。
                 </p>
                 <p v-if="manualError" class="form-error span-2">{{ manualError }}</p>
                 <button class="primary-button span-2" type="submit" :disabled="submitting">

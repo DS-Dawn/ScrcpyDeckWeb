@@ -166,3 +166,68 @@ test('pairs with an earlier QR that the phone is still advertising', async () =>
     await manager.stop();
   }
 });
+
+test('manual pairing discovers the wireless connect port when it is omitted', async () => {
+  const calls = [];
+  let paired = false;
+  let connected = false;
+  const adb = {
+    async pairDevice(host, port, password) {
+      paired = true;
+      calls.push(['pair', host, port, password]);
+    },
+    async listAdbMdnsServices() {
+      if (!paired) return [];
+      return [
+        {
+          name: 'adb-test-guid',
+          type: 'adb-tls-connect',
+          host: '10.0.0.2',
+          port: 40551,
+        },
+      ];
+    },
+    async connectDevice(host, port) {
+      connected = true;
+      calls.push(['connect', host, port]);
+    },
+  };
+  const deviceManager = {
+    async refresh() {
+      if (!connected) return [];
+      return [
+        {
+          serial: '10.0.0.2:40551',
+          online: true,
+          connection: 'wifi',
+          lastSeen: Date.now(),
+          model: 'Test Phone',
+        },
+      ];
+    },
+  };
+  const manager = new PairingManager({
+    adb,
+    deviceManager,
+    options: { pairingTimeoutMs: 30_000 },
+    log: () => {},
+  });
+
+  try {
+    const state = await manager.pairManually({
+      host: '10.0.0.2',
+      pairingPort: 37123,
+      password: '123456',
+      connectPort: null,
+    });
+    assert.equal(state.phase, 'connected');
+    assert.equal(state.connectPort, 40551);
+    assert.equal(state.serial, '10.0.0.2:40551');
+    assert.deepEqual(calls, [
+      ['pair', '10.0.0.2', 37123, '123456'],
+      ['connect', '10.0.0.2', 40551],
+    ]);
+  } finally {
+    await manager.stop();
+  }
+});

@@ -488,9 +488,10 @@ export class PairingManager extends EventEmitter {
     }
   }
 
-  async _waitForDeviceAfterConnect(service) {
-    for (let attempt = 0; attempt < 10; attempt += 1) {
+  async _waitForDeviceAfterConnect(service, attempts = 10, runId = this._runId) {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       await sleep(attempt === 0 ? 200 : 400);
+      if (!this.active || runId !== this._runId) return null;
       try {
         const devices = await this.deviceManager.refresh();
         const candidate = this._pickConnectedDevice(devices, service);
@@ -504,8 +505,17 @@ export class PairingManager extends EventEmitter {
 
   _pickConnectedDevice(devices, service) {
     const online = devices.filter((device) => device.online);
-    const exact = online.find((device) => device.serial === `${service.host}:${service.port}`);
-    if (exact) return exact;
+    if (service.port) {
+      const exact = online.find((device) => device.serial === `${service.host}:${service.port}`);
+      if (exact) return exact;
+    }
+    // When the connect port was not supplied, adb may have auto-connected to
+    // an arbitrary port chosen by the phone. Match the host prefix instead.
+    const byHost =
+      !service.port &&
+      service.host &&
+      online.find((device) => String(device.serial).startsWith(`${service.host}:`));
+    if (byHost) return byHost;
     const byService = online.find(
       (device) => service.name && device.serial.startsWith(service.name.replace(/\.$/, '')),
     );
@@ -550,14 +560,21 @@ export class PairingManager extends EventEmitter {
 
   /**
    * Fallback for networks where mDNS is filtered, or for users who already see
-   * the pairing IP/port on the phone. `connectPort` is the "IP:port" shown on
-   * the Wireless debugging screen (not the pairing port).
+   * the pairing IP/port on the phone.
+   *
+   * `pairingPort` is the port inside the "Pair device with pairing code"
+   * dialog. `connectPort` is the *different* port shown on the Wireless
+   * debugging screen. It is optional: after a successful pair we discover the
+   * current `_adb-tls-connect._tcp` advertisement automatically.
    */
   async pairManually({ host, pairingPort, password, connectPort }) {
     if (this.active) await this.cancel();
     assertHost(host);
     const pairPort = assertPort(pairingPort);
-    const connectionPort = assertPort(connectPort);
+    const connectionPort =
+      connectPort === undefined || connectPort === null || connectPort === ''
+        ? null
+        : assertPort(connectPort);
     this._runId += 1;
     const runId = this._runId;
     this.active = true;
@@ -575,11 +592,47 @@ export class PairingManager extends EventEmitter {
     try {
       await this.adb.pairDevice(host, pairPort, password);
       if (runId !== this._runId) return this.snapshot();
-      this._set('connecting', '配对成功，正在连接…');
-      await this.adb.connectDevice(host, connectionPort);
-      const service = { name: '', host, port: connectionPort };
-      const device = await this._waitForDeviceAfterConnect(service);
-      if (!device) throw new Error('配对/连接成功，但设备未出现在 adb devices 中');
+
+      let device = null;
+      if (connectionPort) {
+        this._set('connecting', `配对成功，正在连接 ${host}:${connectionPort}…`);
+        await this.adb.connectDevice(host, connectionPort);
+        device = await this._waitForDeviceAfterConnect(
+          { name: '', host, port: connectionPort },
+          10,
+          runId,
+        );
+      } else {
+        // adb 34+ often auto-connects right after `adb pair`. Give that a
+        // short head start before asking mDNS for the connect service.
+        this._set('connecting', '配对成功，正在自动识别连接端口…');
+        device = await this._waitForDeviceAfterConnect({ name: '', host, port: null }, 4, runId);
+
+        if (!device) {
+          const services = await this._discoverConnectServices(host, 10_000, runId);
+          for (const service of services) {
+            if (runId !== this._runId) return this.snapshot();
+            this.connectPort = service.port;
+            this._set('connecting', `已识别连接端口 ${service.port}，正在连接…`);
+            this.log(`[pairing] 自动识别连接端口 ${service.host}:${service.port}`);
+            try {
+              await this.adb.connectDevice(service.host, service.port);
+            } catch (error) {
+              this.log(`[pairing] 连接 ${service.host}:${service.port} 失败: ${error.message}`);
+              continue;
+            }
+            device = await this._waitForDeviceAfterConnect(service, 6, runId);
+            if (device) break;
+          }
+        }
+      }
+
+      if (runId !== this._runId) return this.snapshot();
+      if (!device) {
+        throw new Error(
+          '配对成功，但未发现连接端口。请保持手机“无线调试”页面打开，或展开“连接端口（可选）”手动填写主页显示的端口。',
+        );
+      }
       this.serial = device.serial;
       this.active = false;
       this._set('connected', '设备已连接');
@@ -591,6 +644,31 @@ export class PairingManager extends EventEmitter {
       this._set('error', `手动配对失败: ${error.message}`);
       throw error;
     }
+  }
+
+  /**
+   * Poll adb's own mDNS daemon for the current wireless-debugging connect
+   * service of `host`. Unlike `_pollAdbMdns` this has no state-machine side
+   * effects, so it is safe to call during a manual pairing.
+   */
+  async _discoverConnectServices(host, timeoutMs = 10_000, runId = this._runId) {
+    const deadline = Date.now() + timeoutMs;
+    const seen = new Map();
+    while (Date.now() < deadline) {
+      if (!this.active || runId !== this._runId) return [];
+      try {
+        const services = await this.adb.listAdbMdnsServices();
+        for (const service of services) {
+          if (service.type !== 'adb-tls-connect' || !sameHost(service.host, host)) continue;
+          seen.set(`${service.host}:${service.port}`, service);
+        }
+        if (seen.size > 0) return [...seen.values()];
+      } catch {
+        // adb may be busy right after pairing; retry until the deadline.
+      }
+      await sleep(500);
+    }
+    return [...seen.values()];
   }
 
   async stop() {

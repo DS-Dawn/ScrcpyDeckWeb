@@ -286,7 +286,7 @@ export const useConsoleStore = defineStore('console', () => {
       host: payload.host,
       pairingPort: Number(payload.pairingPort),
       password: payload.password,
-      connectPort: Number(payload.connectPort),
+      connectPort: payload.connectPort ? Number(payload.connectPort) : null,
     });
   }
 
