@@ -407,6 +407,30 @@ npm run build
 
 在手机上确认「允许 USB 调试」弹窗。无线调试初次连接时，部分系统还会要求再次确认。
 
+### 画面正常，但点击 / 滑动没有反应（小米 / Redmi / HyperOS）
+
+这是手机系统拒绝模拟输入，不是网页没有发指令。表现为画面和 FPS 正常，但点击、拖拽、
+键盘都没有效果；在电脑上执行下面的命令会看到 `SecurityException`：
+
+```bash
+adb shell input keyevent 3
+```
+
+如果报错包含 `Injecting input events requires ... INJECT_EVENTS`，说明 MIUI / HyperOS
+的「USB 调试（安全设置）」没有真正作用到当前这条 ADB 会话。注意：即使开发者选项里
+这个开关看起来是打开的，也可能需要重新触发一次。
+
+处理顺序：
+
+1. 开发者选项 →「USB 调试（安全设置）」：先关闭并确认，再打开并确认；
+2. 重启手机（部分 MIUI 版本需要重启后才把权限应用到 `shell`）；
+3. 重新打开无线调试并连接；必要时重新扫码配对；
+4. 再次执行 `adb shell input keyevent 3`，不再报 `SecurityException` 即可正常点击。
+
+如果仍然不行，用 USB 线连接电脑一次，保持「USB 调试」和「USB 调试（安全设置）」都
+开启，在手机上允许 USB 调试，确认能控制后再切回无线调试。部分 HyperOS 版本还要求
+登录小米账号后才能开启「USB 调试（安全设置）」。
+
 ### 配对成功但没有自动连接
 
 Android 的 `_adb-tls-connect` 广告在配对前就已经存在，部分 mDNS 实现不会重复上报
