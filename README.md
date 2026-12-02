@@ -303,16 +303,17 @@ idle → starting → streaming → stopped
 1. `adb push scrcpy-server-v3.3.4.jar /data/local/tmp/scrcpy-server.jar`
 2. `adb forward tcp:0 localabstract:scrcpy`（adb 自动返回可用端口）
 3. `adb -s <serial> shell CLASSPATH=... app_process / com.genymobile.scrcpy.Server 3.3.4 ...`
-4. **先连接 video TCP，再连接 control TCP，最后等待 video codec header**
+4. **按顺序连接 video TCP、audio TCP、control TCP，最后等待视频/音频 codec header**
 
-第 4 步的顺序是关键：scrcpy-server 会先 accept video，再 accept control，两个 socket 都就绪后
-才开始编码并写出 12 字节 codec header。若先等 header 再连 control，会形成死锁。项目中的
-`_openSockets()` 在注释里记录了这个约束，集成测试也覆盖了该顺序。
+第 4 步的顺序是关键：scrcpy-server 会先 accept video，再 accept audio，最后 accept control；
+所有 socket 都就绪后才开始编码并写出 codec header。若顺序错误或先等 header 再连 control，
+会形成死锁。项目中的 `_openSockets()` 在注释里记录了这个约束，集成测试也覆盖了该顺序。
 
 启动参数：
 
 ```text
-tunnel_forward=true audio=false control=true video=true video_codec=h264
+tunnel_forward=true audio=true audio_codec=opus audio_source=output
+control=true video=true video_codec=h264
 max_size=1920 max_fps=60 cleanup=true log_level=info
 send_device_meta=false send_dummy_byte=false
 send_codec_meta=true send_frame_meta=true
@@ -320,9 +321,10 @@ send_codec_meta=true send_frame_meta=true
 
 - `send_dummy_byte=false` 省去首个空字节
 - `send_device_meta=false` 省去 64 字节设备名
-- `send_codec_meta=true` 保留 12 字节流头（codec id + width + height）
+- `send_codec_meta=true` 视频保留 12 字节流头（codec id + width + height），
+  音频保留 4 字节 codec id（Opus）
 - `send_frame_meta=true` 保留每包 12 字节时间戳/标志/长度头，由服务端剥离
-- 浏览器最终拿到的就是 Annex-B H.264 access unit
+- 浏览器最终拿到的是 Annex-B H.264 access unit 和原始 Opus packet
 
 ### 视频转发协议
 
@@ -537,7 +539,7 @@ Android 的 `_adb-tls-connect` 广告在配对前就已经存在，部分 mDNS �
 ## 首版限制 / 阶段四
 
 - WebCodecs 之外暂无 MSE 回退（Safari/Firefox）
-- 无音频通道
+- 音频目前只有 Opus + WebCodecs 方案，仅支持 Chromium 浏览器；没有独立音量滑杆（只有静音）
 - 无剪贴板双向同步
 - 无文件拖拽上传
 - 无服务端录制 / 转码
