@@ -1,0 +1,442 @@
+# Scrcpy Deck · Web 多设备控制台
+
+在浏览器里扫码连接、实时投屏并控制多台 Android 设备。视频采集与 H.264 编码完全复用官方
+[scrcpy-server](https://github.com/Genymobile/scrcpy)，Node.js 只负责 ADB 隧道、协议解帧、WebSocket
+转发和多设备会话管理；**不做服务端转码，不引入 WebRTC，不修改 Android 端代码**。
+
+> 已在 Redmi K60 / Android 15 / adb 37.0.3 / Chrome 上完成真实设备投屏、鼠标触摸和按键注入验证。
+
+![dashboard](docs/dashboard.png)
+
+## 功能
+
+### 阶段一：单设备投屏与控制
+
+- 官方 `scrcpy-server 3.3.4` 推送到 `/data/local/tmp/scrcpy-server.jar`，通过 `app_process` 启动
+- `adb forward tcp:0 localabstract:scrcpy` 自动分配本地端口
+- 服务端解析 scrcpy 的 codec/frame 元数据，把完整 H.264 access unit 转发给浏览器
+- WebCodecs `VideoDecoder` + Canvas 实时渲染，`avc: { format: "annexb" }`
+- 鼠标点击/拖拽 → Android 触摸事件，滚轮 → 滚动事件
+- 键盘输入、返回/主屏/最近任务/音量/电源/旋转/通知栏快捷操作
+
+### 阶段二：二维码无线配对
+
+- 使用 `qrcode` 生成严格格式的 `WIFI:T:ADB;S:<name>;P:<password>;;`
+- 在二维码展示**之前**启动 `_adb-tls-pairing._tcp` 与 `_adb-tls-connect._tcp` 监听
+- 同时使用 `bonjour-service` 和 `adb mdns services` 两条发现链路
+- 自动执行 `adb pair` → `adb connect`，实时推送配对状态
+- `_adb-tls-connect` 广告可能在配对前就已存在，因此配对成功后主动查询已缓存的连接服务
+- 支持 mDNS 被防火墙拦截时的手动 IP / 配对码 / 直接连接兜底
+
+### 阶段三：多设备管理
+
+- 卡片式设备矩阵，实时缩略画面来自同一路全分辨率解码流
+- 每台设备服务端只维护 **一个** `ScrcpySession`，多个浏览器/标签页共享视频 fan-out
+- 全屏控制视图独立画布，与缩略图共享同一个 `VideoDecoder`
+- 设备离线自动停止会话、回收 adb forward；重新上线后可一键重连
+- 无订阅者 60 秒后自动停止空闲会话，避免后台持续编码
+- 设备旋转时从 SPS 检测新分辨率并重建解码器
+
+## 环境要求
+
+| 依赖 | 要求 |
+| --- | --- |
+| Node.js | 18 或更高（推荐 20/22 LTS） |
+| adb | Android platform-tools，建议 35+；必须支持 `adb pair`（30+） |
+| scrcpy-server | 已内置 3.3.4；也可用脚本下载 |
+| 浏览器 | 支持 WebCodecs 的 Chromium：Chrome / Edge |
+| 手机 | Android 11+，已开启开发者选项与无线调试 |
+| 网络 | 电脑和手机在同一局域网，且未开启 AP 隔离 / VPN 干扰 |
+
+> 首版视频链路依赖 WebCodecs；Safari/Firefox 的 MSE 回退属于阶段四可选项，当前版本会在页面顶部
+> 明确提示不支持，不会静默黑屏。
+
+## 快速开始
+
+```bash
+# 1. 安装依赖
+npm install
+
+# 2. 确认 scrcpy-server 存在（仓库已内置时可跳过）
+npm run fetch-server
+
+# 3. 确认 adb 可用
+adb version
+
+# 4. 开发模式（服务端 3210 + Vite 5173）
+npm run dev
+```
+
+浏览器打开 **http://localhost:5173**。
+
+生产模式：
+
+```bash
+npm run build
+npm start
+# 打开 http://localhost:3210
+```
+
+也可以一条命令构建并启动：
+
+```bash
+npm run serve
+```
+
+### 找不到 adb 时
+
+把 platform-tools 加入 `PATH`，或者显式指定：
+
+**PowerShell**
+
+```powershell
+$env:ADB_PATH = "C:\path\to\platform-tools\adb.exe"
+npm run dev
+```
+
+**cmd.exe**
+
+```bat
+set ADB_PATH=C:\path\to\platform-tools\adb.exe
+npm run dev
+```
+
+**bash**
+
+```bash
+ADB_PATH=/path/to/platform-tools/adb npm run dev
+```
+
+### scrcpy-server 放置位置
+
+```text
+server/bin/scrcpy-server-v3.3.4.jar
+```
+
+官方下载地址：
+
+```text
+https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-server-v3.3.4
+```
+
+SHA-256：
+
+```text
+8588238c9a5a00aa542906b6ec7e6d5541d9ffb9b5d0f6e1bc0e365e2303079e
+```
+
+`scrcpy-server` 的版本必须与启动参数中的版本完全一致，否则服务端会拒绝启动。换用其它 3.x jar
+时需同时设置 `SCRCPY_SERVER_VERSION` 和 `SCRCPY_SERVER_JAR`，并确认协议与
+`server/src/protocol.js` 匹配。
+
+## 使用流程
+
+### 二维码添加设备
+
+1. 手机：设置 → 开发者选项 → 打开「无线调试」。
+2. 电脑：点击页面右上角「添加设备」。
+3. 页面会先启动 mDNS 监听，再显示二维码（二维码 2 分钟有效）。
+4. 手机：点击「使用二维码配对设备」，用相机扫描二维码。
+5. 页面状态依次显示：`等待扫码 → 正在配对 → 配对成功 → 正在连接 → 连接成功`。
+6. 设备自动出现在设备矩阵，缩略图开始刷新；点击卡片进入全屏控制。
+
+配对过程中不要关闭手机的无线调试页面。二维码过期后点击「重新生成」。
+
+![pairing](docs/add-device.png)
+
+### 手动连接
+
+无法扫码时，在「添加设备 → 无法扫码？使用 IP 手动连接」中可以选择：
+
+- **配对码模式**：填写手机 IP、配对端口、6 位配对码、无线调试主页显示的另一连接端口。
+- **已配对，直接连接**：填写 IP 和连接端口，执行 `adb connect`。
+
+注意：**配对端口和连接端口不同**，不要混用。
+
+### 已有 USB / Wi-Fi 设备
+
+如果 `adb devices` 已经能看到设备，直接打开控制台即可。服务端轮询 `adb devices -l`，设备会自动
+出现在列表中；首次打开某个设备的画面时创建该设备的 scrcpy 会话。
+
+## 常用操作
+
+| 操作 | 效果 |
+| --- | --- |
+| 点击/拖拽画面 | 触摸按下/移动/抬起 |
+| 滚轮 | 发送滚动事件 |
+| 右键 | 返回 |
+| 键盘字符 | 注入文本 |
+| `Enter` / `Backspace` / 方向键 / `Tab` | 注入对应 Android 按键 |
+| `Esc` | 返回 |
+| 工具栏 | 返回、主屏、最近任务、音量、电源、旋转、通知栏、全屏 |
+
+中文输入法组合输入暂未接入独立 IME 通道；可直接输入英文/数字，或后续在阶段四完善。
+
+## 项目结构
+
+```text
+.
+├─ server/
+│  ├─ bin/
+│  │  ├─ scrcpy-server-v3.3.4.jar    # 官方未修改 jar
+│  │  └─ README.md                   # 来源与校验和
+│  ├─ scripts/fetch-server.mjs       # 带镜像回退的下载脚本
+│  ├─ src/
+│  │  ├─ index.js                    # Express + HTTP + WS 入口
+│  │  ├─ config.js                   # 端口、jar、编码参数
+│  │  ├─ adb.js                      # adb 命令封装 / 设备与 mDNS 输出解析
+│  │  ├─ ScrcpySession.js            # 单设备完整生命周期与双 socket 握手
+│  │  ├─ DeviceManager.js            # 设备清单 + 会话 Map + 订阅与回收
+│  │  ├─ PairingManager.js           # 二维码 / mDNS / pair / connect 状态机
+│  │  ├─ WebSocketHub.js             # 单 WS 多设备路由、视频 fan-out、背压
+│  │  └─ protocol.js                 # scrcpy 视频解帧 + WS 二进制协议
+│  └─ test/                          # 协议、会话、adb 解析、配对测试
+├─ web/
+│  ├─ src/
+│  │  ├─ App.vue                     # 仪表盘
+│  │  ├─ components/
+│  │  │  ├─ DeviceCard.vue
+│  │  │  ├─ AddDeviceModal.vue
+│  │  │  └─ ControlView.vue
+│  │  ├─ lib/
+│  │  │  ├─ control.js               # scrcpy 控制消息序列化
+│  │  │  ├─ h264.js                  # Annex-B / SPS 解析
+│  │  │  └─ stream-manager.js        # 每设备解码器 + 多 Canvas 渲染
+│  │  └─ stores/console.js           # Pinia：WS 客户端 / 设备 / 配对
+│  └─ test/
+├─ docs/
+└─ README.md
+```
+
+## 架构
+
+```text
+┌──────────────────────── Browser (Vue 3) ────────────────────────┐
+│  Pinia store ── single WebSocket ── DeviceCard / ControlView     │
+│        │                                  │                    │
+│        └── binary video [serial, H.264] ──┴── per-device decoder │
+│                                           └── shared canvases    │
+└──────────────────────────────┬──────────────────────────────────┘
+                               │ /ws
+┌──────────────────────────────▼──────────────────────────────────┐
+│ Node.js                                                         │
+│  WebSocketHub ── subscriptions / fan-out / control routing      │
+│       │                                                         │
+│  DeviceManager ── Map<serial, ScrcpySession>                    │
+│       │                  │                                      │
+│  PairingManager      adb forward tcp:<port> localabstract:scrcpy│
+│                              │                                  │
+└──────────────────────────────┼──────────────────────────────────┘
+                               │
+┌──────────────────────────────▼──────────────────────────────────┐
+│ Android / scrcpy-server 3.3.4                                  │
+│  video socket  → codec meta + frame meta + H.264 Annex-B         │
+│  control socket ← scrcpy binary control messages                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### ScrcpySession 生命周期
+
+```text
+idle → starting → streaming → stopped
+              ↘ error
+```
+
+启动顺序：
+
+1. `adb push scrcpy-server-v3.3.4.jar /data/local/tmp/scrcpy-server.jar`
+2. `adb forward tcp:0 localabstract:scrcpy`（adb 自动返回可用端口）
+3. `adb -s <serial> shell CLASSPATH=... app_process / com.genymobile.scrcpy.Server 3.3.4 ...`
+4. **先连接 video TCP，再连接 control TCP，最后等待 video codec header**
+
+第 4 步的顺序是关键：scrcpy-server 会先 accept video，再 accept control，两个 socket 都就绪后
+才开始编码并写出 12 字节 codec header。若先等 header 再连 control，会形成死锁。项目中的
+`_openSockets()` 在注释里记录了这个约束，集成测试也覆盖了该顺序。
+
+启动参数：
+
+```text
+tunnel_forward=true audio=false control=true video=true video_codec=h264
+max_size=1920 max_fps=60 cleanup=true log_level=info
+send_device_meta=false send_dummy_byte=false
+send_codec_meta=true send_frame_meta=true
+```
+
+- `send_dummy_byte=false` 省去首个空字节
+- `send_device_meta=false` 省去 64 字节设备名
+- `send_codec_meta=true` 保留 12 字节流头（codec id + width + height）
+- `send_frame_meta=true` 保留每包 12 字节时间戳/标志/长度头，由服务端剥离
+- 浏览器最终拿到的就是 Annex-B H.264 access unit
+
+### 视频转发协议
+
+服务端 → 浏览器二进制帧：
+
+```text
+u8      kind = 1 (video)
+u16     serial 字节长度
+bytes   serial (UTF-8)
+u8      flags: bit0 key, bit1 config, bit2 reset
+u64     pts (microseconds, big endian)
+bytes   Annex-B H.264 access unit
+```
+
+浏览器 → 服务端二进制帧：
+
+```text
+u8      kind = 2 (control)
+u16     serial 字节长度
+bytes   serial (UTF-8)
+bytes   一条原始 scrcpy 控制消息
+```
+
+文本帧用于 `hello / device / video-config / pairing / error / subscribe / reconnect` 等控制面消息。
+
+### 控制消息
+
+触摸 32 字节、按键 14 字节、滚动 21 字节，均由浏览器按 scrcpy 的大端二进制格式生成；服务端只做
+序列号路由，不重新编码控制内容。对应实现和逐字节测试：
+
+- `web/src/lib/control.js`
+- `web/test/control.test.js`
+
+触摸坐标使用当前解码帧的宽度/高度作为 `screen_width`/`screen_height`，scrcpy-server 会映射到设备
+原生坐标，因此 `max_size` 缩放和横竖屏旋转都不需要手工换算。
+
+### 多客户端 fan-out
+
+`ScrcpySession` 每台设备只有一个，WebSocketHub 把同一份视频包发给所有订阅该设备的浏览器。新
+客户端加入时会：
+
+1. 发送缓存的 SPS/PPS 配置；
+2. 请求一次关键帧（带全局节流，避免多标签同时加入时反复重置编码器）；
+3. 在关键帧到达前丢弃 delta 帧。
+
+慢客户端超过 4 MB 发送缓冲时会被跳过并等待下一个关键帧，避免 Node 进程内存无限增长。
+
+## 配置项
+
+通过环境变量覆盖：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PORT` | `3210` | HTTP / WebSocket 端口 |
+| `HOST` | `0.0.0.0` | 监听地址 |
+| `ADB_PATH` | `adb` | adb 可执行文件路径 |
+| `SCRCPY_SERVER_VERSION` | `3.3.4` | 传给 app_process 的版本号 |
+| `SCRCPY_SERVER_JAR` | `server/bin/scrcpy-server-v<version>.jar` | jar 路径 |
+| `SCRCPY_MAX_SIZE` | `1920` | 视频最长边 |
+| `SCRCPY_MAX_FPS` | `60` | 采集帧率上限 |
+| `DEVICE_POLL_MS` | `3000` | `adb devices` 轮询周期 |
+| `SESSION_START_TIMEOUT_MS` | `25000` | 单次会话启动超时 |
+| `PAIRING_TIMEOUT_MS` | `120000` | 二维码有效期 |
+| `IDLE_SESSION_STOP_MS` | `60000` | 无订阅者后停止会话的延迟 |
+
+启动命令示例：
+
+```powershell
+$env:ADB_PATH = "C:\platform-tools\adb.exe"
+$env:SCRCPY_MAX_SIZE = "1280"
+$env:PORT = "8080"
+npm start
+```
+
+## 测试
+
+```bash
+npm test
+```
+
+覆盖：
+
+- scrcpy 3.x video header / frame header 增量解帧
+- 双 socket 握手顺序、关键帧请求、控制写入（本地 TCP mock，不依赖真实手机）
+- adb `devices -l` / `getprop` / `mdns services` 输出解析
+- 二维码 payload、mDNS 生命周期
+- 触摸/按键/滚动/文本的逐字节序列化
+- Annex-B / H.264 SPS 解析（真实设备样本，自动检测旋转分辨率）
+
+前端构建检查：
+
+```bash
+npm run build
+```
+
+## 常见问题
+
+### 页面提示「未检测到 adb」
+
+确认终端里 `adb version` 可执行；若没有加入 `PATH`，设置 `ADB_PATH` 后**重启 Node 服务**。
+每次修改环境变量都需要重启服务端。
+
+### `adb devices` 显示 `unauthorized`
+
+在手机上确认「允许 USB 调试」弹窗。无线调试初次连接时，部分系统还会要求再次确认。
+
+### 配对成功但没有自动连接
+
+Android 的 `_adb-tls-connect` 广告在配对前就已经存在，部分 mDNS 实现不会重复上报
+"service added"。本项目会主动缓存并查询该服务，同时用 `adb mdns services` 兜底。如果仍然失败：
+
+1. 保持手机无线调试页面打开；
+2. 使用「手动连接」，填写无线调试主页显示的 `IP:端口`；
+3. 检查 VPN、访客 Wi-Fi、AP isolation；mDNS 不跨子网。
+
+### 扫码后没有反应
+
+- 确认二维码是在手机「使用二维码配对设备」界面扫描的；
+- 二维码只有 2 分钟有效期；
+- Windows 防火墙需允许 Node.js 的 UDP 5353 多播通信；
+- 某些路由器会过滤 mDNS；使用手动配对码模式。
+
+### 有设备卡片但一直黑屏
+
+- 手机必须 Android 11+，且 scrcpy-server 版本与启动参数一致；
+- 打开浏览器控制台查看 WebCodecs 错误；首版仅支持 Chrome / Edge；
+- 检查 `adb forward --list` 是否存在残留转发。重启服务会自动清理并重新分配端口；
+- 设备处于安全播放界面（如部分 DRM 视频）时，系统可能禁止截屏。
+
+### 点击位置偏移
+
+本项目使用服务端 codec header / SPS 提供的当前视频尺寸计算坐标，不依赖 `wm size`。如果出现偏移，
+请确认浏览器页面没有对 Canvas 做非等比缩放，并检查设备是否刚完成旋转（等待下一帧即可）。
+
+### 端口被占用
+
+修改 `PORT`；Vite 开发端口在 `web/vite.config.js` 中调整。多个设备会话的本地转发端口由
+`adb forward tcp:0` 动态分配，不会互相冲突。
+
+## 安全说明
+
+- 本工具面向**可信局域网**，默认没有登录鉴权。任何能访问服务端口的人都可以控制已连接设备。
+  不要直接暴露到公网；需要远程访问时请置于带认证的反向代理或 VPN 后面。
+- 配对密码只在 Node 进程内存和二维码中出现，不写入磁盘；日志会隐藏 `adb pair` 的密码参数。
+- 设备控制流量只在浏览器、Node 服务和手机之间传输，不经过云端。
+
+## 首版限制 / 阶段四
+
+- WebCodecs 之外暂无 MSE 回退（Safari/Firefox）
+- 无音频通道
+- 无剪贴板双向同步
+- 无文件拖拽上传
+- 无服务端录制 / 转码
+- 中文输入法组合输入、复杂多指手势尚未完善
+- 暂不支持同一设备多用户独立控制权限隔离
+
+以上均可在此基础上继续迭代，且不会改变阶段一至三的 socket 与 API 结构。
+
+## Git 回滚
+
+仓库已在项目根目录初始化并提交。查看历史并回滚：
+
+```bash
+git log --oneline
+git checkout <commit>
+```
+
+如果这是从本地新建的仓库，添加远端后推送：
+
+```bash
+git remote add origin <your-repo-url>
+git push -u origin main
+```

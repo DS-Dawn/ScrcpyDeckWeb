@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { PairingManager, normalizeName } from '../src/PairingManager.js';
+
+test('normalizes mDNS instance names', () => {
+  assert.equal(normalizeName('Studio-ABC'), 'studio-abc');
+  assert.equal(normalizeName('studio-abc.'), 'studio-abc');
+});
+
+test('generates a scannable QR payload and cleans up mDNS', async () => {
+  const adb = {
+    async listAdbMdnsServices() {
+      return [];
+    },
+  };
+  const deviceManager = { async refresh() { return []; } };
+  const manager = new PairingManager({
+    adb,
+    deviceManager,
+    options: { pairingTimeoutMs: 30_000 },
+    log: () => {},
+  });
+  try {
+    const state = await manager.start();
+    assert.equal(state.active, true);
+    assert.equal(state.phase, 'waiting');
+    assert.match(state.qrPayload, /^WIFI:T:ADB;S:studio-[A-Za-z0-9]+;P:[A-Za-z0-9]+;;$/);
+    assert.match(state.qrDataUrl, /^data:image\/png;base64,/);
+    assert.ok(state.expiresAt > Date.now());
+    const cancelled = await manager.cancel();
+    assert.equal(cancelled.phase, 'cancelled');
+    assert.equal(cancelled.active, false);
+  } finally {
+    await manager.stop();
+  }
+});
+
+test('mDNS pairing state machine pairs and connects using the advertised ports', async () => {
+  const calls = [];
+  const device = {
+    serial: '10.0.0.2:40551',
+    online: true,
+    connection: 'wifi',
+    lastSeen: Date.now(),
+    model: 'Test Phone',
+  };
+  const adb = {
+    async listAdbMdnsServices() {
+      return [];
+    },
+    async pairDevice(host, port, password) {
+      calls.push(['pair', host, port, password]);
+    },
+    async connectDevice(host, port) {
+      calls.push(['connect', host, port]);
+    },
+  };
+  const deviceManager = {
+    async refresh() {
+      return [device];
+    },
+  };
+  const manager = new PairingManager({
+    adb,
+    deviceManager,
+    options: { pairingTimeoutMs: 30_000 },
+    log: () => {},
+  });
+  manager.active = true;
+  manager.phase = 'waiting';
+  manager.name = 'studio-testpair';
+  manager.password = 'secretpass';
+  manager.createdAt = Date.now();
+  manager.expiresAt = Date.now() + 30_000;
+  manager._runId = 1;
+
+  try {
+    manager._registerService('connect', {
+      name: 'adb-test-guid',
+      host: '10.0.0.2',
+      port: 40551,
+      source: 'test',
+    });
+    manager._registerService('pairing', {
+      name: 'studio-testpair',
+      host: '10.0.0.2',
+      port: 37123,
+      source: 'test',
+    });
+
+    const deadline = Date.now() + 5_000;
+    while (manager.phase !== 'connected' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(manager.phase, 'connected');
+    assert.equal(manager.serial, '10.0.0.2:40551');
+    assert.deepEqual(calls[0], ['pair', '10.0.0.2', 37123, 'secretpass']);
+    assert.ok(calls.some(([type, host, port]) => type === 'connect' && host === '10.0.0.2' && port === 40551));
+  } finally {
+    await manager.stop();
+  }
+});

@@ -1,0 +1,24 @@
+{
+  "name": "web-scrcpy-console",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Web dashboard for multi-device scrcpy mirroring and control",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c cyan,green \"npm run dev -w server\" \"npm run dev -w web\"",
+    "build": "npm run build -w web",
+    "start": "npm run start -w server",
+    "serve": "npm run build && npm run start -w server",
+    "test": "node --test server/test/video-demuxer.test.js server/test/adb.test.js server/test/session.test.js server/test/pairing.test.js web/test/control.test.js web/test/h264.test.js",
+    "fetch-server": "node server/scripts/fetch-server.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

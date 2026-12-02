@@ -1,0 +1,132 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import net from 'node:net';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { ScrcpySession } from '../src/ScrcpySession.js';
+import { CODEC_H264, PACKET_FLAG_CONFIG, PACKET_FLAG_KEY_FRAME } from '../src/protocol.js';
+
+function videoHeader(width = 720, height = 1280) {
+  const buffer = Buffer.alloc(12);
+  buffer.writeUInt32BE(CODEC_H264, 0);
+  buffer.writeUInt32BE(width, 4);
+  buffer.writeUInt32BE(height, 8);
+  return buffer;
+}
+
+function packet(pts, { config = false, key = false, data }) {
+  const header = Buffer.alloc(12);
+  let flags = BigInt(pts);
+  if (config) flags |= PACKET_FLAG_CONFIG;
+  else if (key) flags |= PACKET_FLAG_KEY_FRAME;
+  header.writeBigUInt64BE(flags, 0);
+  header.writeUInt32BE(data.length, 8);
+  return Buffer.concat([header, data]);
+}
+
+class FakeChild extends EventEmitter {
+  constructor() {
+    super();
+    this.stdout = new PassThrough();
+    this.stderr = new PassThrough();
+    this.killed = false;
+  }
+
+  kill() {
+    if (this.killed) return;
+    this.killed = true;
+    this.stdout.end();
+    this.stderr.end();
+    this.emit('close', 0);
+  }
+}
+
+test('ScrcpySession completes the video+control handshake and streams packets', async (t) => {
+  const sockets = [];
+  const controlData = [];
+  const server = net.createServer((socket) => {
+    sockets.push(socket);
+    socket.on('error', () => {});
+    if (sockets.length === 2) {
+      const [video, control] = sockets;
+      video.write(videoHeader());
+      const config = Buffer.from([0, 0, 0, 1, 0x67, 0x42, 0, 0x1e, 0, 0, 0, 1, 0x68, 0xce]);
+      const key = Buffer.from([0, 0, 0, 1, 0x65, 1, 2, 3, 4]);
+      const sendFrames = () => {
+        if (video.destroyed) return;
+        video.write(packet(0, { config: true, data: config }));
+        video.write(packet(1000, { key: true, data: key }));
+      };
+      setTimeout(sendFrames, 30);
+      control.on('data', (data) => {
+        controlData.push(Buffer.from(data));
+        if (data[0] === 17) setTimeout(sendFrames, 20);
+      });
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const child = new FakeChild();
+  const adb = {
+    async pushServerJar() {},
+    async createForward() {
+      return port;
+    },
+    async removeForward() {},
+  };
+
+  const session = new ScrcpySession({
+    serial: 'test-device',
+    adb,
+    options: {
+      sessionStartTimeoutMs: 5_000,
+      spawnProcess: () => {
+        setImmediate(() => child.stdout.write('[server] INFO: Device: [Test] Phone (Android 15)\n'));
+        return child;
+      },
+      log: () => {},
+    },
+  });
+  t.after(async () => {
+    await session.stop();
+    for (const socket of sockets) socket.destroy();
+  });
+
+  const states = [];
+  session.on('state', (status) => states.push(status.state));
+  const keyPacketPromise = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('没有收到关键帧')), 4_000);
+    session.on('video-packet', (event) => {
+      if (event.key && !event.config) {
+        clearTimeout(timer);
+        resolve(event);
+      }
+    });
+  });
+
+  await session.start();
+  assert.equal(session.state, 'streaming');
+  assert.equal(session.header.width, 720);
+  assert.equal(session.header.height, 1280);
+  assert.equal(session.port, port);
+
+  const keyEvent = await keyPacketPromise;
+  assert.equal(keyEvent.key, true);
+  assert.equal(keyEvent.config, false);
+  assert.deepEqual([...keyEvent.data], [0, 0, 0, 1, 0x65, 1, 2, 3, 4]);
+  assert.ok(session.cachedKeyframe, '应缓存最新关键帧供新客户端快速加入');
+  assert.ok(session.cachedKeyframeConfig, '应同时缓存与该关键帧匹配的 SPS/PPS');
+
+  assert.equal(session.sendControl(Buffer.from([5])), true);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.ok(controlData.some((data) => data[0] === 17), '应发送过 RESET_VIDEO 请求关键帧');
+  assert.ok(controlData.some((data) => data.includes(5)), '控制 socket 应收到测试消息');
+
+  await session.stop();
+  assert.equal(session.state, 'stopped');
+  assert.ok(child.killed);
+  assert.ok(states.includes('starting'));
+  assert.ok(states.includes('streaming'));
+});

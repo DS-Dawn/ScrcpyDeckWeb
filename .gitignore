@@ -1,0 +1,19 @@
+# dependencies
+node_modules/
+.npm-cache/
+
+# builds
+web/dist/
+server/.runtime/
+*.log
+
+# local research / scratch
+.research/
+.tools/
+.tmp/
+.DS_Store
+Thumbs.db
+
+# env
+.env
+.env.local
