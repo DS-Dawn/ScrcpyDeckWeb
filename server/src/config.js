@@ -11,13 +11,43 @@ function positiveInt(value, fallback) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+/**
+ * Resolve adb even when platform-tools is not on PATH (very common on
+ * Windows). The launcher does this too, but `npm start` / `npm run dev` must
+ * work without a preconfigured ADB_PATH.
+ */
+function resolveAdbPath() {
+  const exe = process.platform === 'win32' ? 'adb.exe' : 'adb';
+  const fromEnv = process.env.ADB_PATH;
+  if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
+
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, exe);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+
+  const home = process.env.USERPROFILE || process.env.HOME || '';
+  const candidates = [
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk', 'platform-tools', exe),
+    home && path.join(home, 'AppData', 'Local', 'Android', 'Sdk', 'platform-tools', exe),
+    path.join(projectRoot, '.tools', 'platform-tools', exe),
+    process.platform === 'win32' ? 'C:\\platform-tools\\adb.exe' : '/usr/local/bin/adb',
+    '/opt/homebrew/bin/adb',
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return 'adb';
+}
+
 const version = process.env.SCRCPY_SERVER_VERSION || '3.3.4';
 const jarName = process.env.SCRCPY_SERVER_JAR || path.join(serverRoot, 'bin', `scrcpy-server-v${version}.jar`);
 
 export const config = {
   host: process.env.HOST || '0.0.0.0',
   port: positiveInt(process.env.PORT, 3210),
-  adbPath: process.env.ADB_PATH || 'adb',
+  adbPath: resolveAdbPath(),
   scrcpyVersion: version,
   scrcpyJar: path.resolve(jarName),
   remoteJarPath: '/data/local/tmp/scrcpy-server.jar',
