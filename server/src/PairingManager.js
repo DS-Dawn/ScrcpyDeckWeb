@@ -324,9 +324,18 @@ export class PairingManager extends EventEmitter {
       } catch (error) {
         lastError = error;
         this.log(`[pairing] 第 ${attempt} 次配对失败: ${error.message}`);
-        if (attempt < 3) {
+        // A protocol fault means the phone closed the pairing port (the
+        // dialog timed out, was dismissed, or this is a stale mDNS record).
+        // Retrying the same closed port cannot succeed; wait for a fresh scan
+        // instead of turning the whole QR into a terminal error.
+        const retryable = !/protocol fault|couldn't read status|failed to pair|wrong password|authentication/i.test(
+          error.message,
+        );
+        if (attempt < 3 && retryable) {
           this._set('pairing', `配对握手重试中 (${attempt}/3)…`);
           await sleep(600);
+        } else {
+          break;
         }
       }
       if (runId !== this._runId || !this.active) {
@@ -338,11 +347,18 @@ export class PairingManager extends EventEmitter {
 
     if (runId !== this._runId || !this.active) return;
     if (lastError) {
-      this.error = `配对失败: ${lastError.message}`;
-      this.active = false;
-      this._set('error', this.error);
-      clearInterval(this._connectRetryTimer);
-      this._finishMdns();
+      // Keep this QR session alive. The phone may have closed the pairing
+      // port before we finished; a fresh scan of the same QR creates a new
+      // service/port, which the still-running mDNS poll can pick up.
+      this.error = null;
+      const message = /protocol fault|couldn't read status/i.test(lastError.message)
+        ? '手机已关闭配对端口，请重新扫描当前二维码'
+        : `配对失败：${lastError.message}`;
+      this._set('waiting', message);
+      this.emit(
+        'warning',
+        `${message}。配对端口可能已过期，重新扫描当前二维码即可，无需重新生成。`,
+      );
       return;
     }
 
