@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
 import { ScrcpySession } from './ScrcpySession.js';
 import * as adbApi from './adb.js';
 import { endpointFromSerial, wirelessServiceKey } from './adb.js';
@@ -27,16 +29,119 @@ export class DeviceManager extends EventEmitter {
     this.propsFetches = new Set();
     this.endpointLookups = new Set();
     this.reconnects = new Map();
+    this.knownDevicesFile = this.options.knownDevicesFile || null;
+    this.saveTimer = null;
+    this.saveSignature = '';
     this.closed = false;
   }
 
   async initialize() {
+    this._loadKnownDevices();
     await this._checkAdb();
     await this.refresh().catch((error) => this.log(`[devices] 首次刷新失败: ${error.message}`));
     this.pollTimer = setInterval(() => {
       this.refresh().catch(() => {});
     }, this.options.devicePollMs);
     this.pollTimer.unref?.();
+  }
+
+  _loadKnownDevices() {
+    if (!this.knownDevicesFile) return;
+    let parsed;
+    try {
+      // PowerShell's `Set-Content -Encoding UTF8` and some editors prepend a
+      // BOM; JSON.parse rejects it.
+      const raw = fs.readFileSync(this.knownDevicesFile, 'utf8').replace(/^\uFEFF/, '');
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    const list = Array.isArray(parsed) ? parsed : parsed?.devices;
+    if (!Array.isArray(list)) return;
+    let loaded = 0;
+    for (const item of list.slice(0, 20)) {
+      if (typeof item?.serial !== 'string' || item.serial.length === 0) continue;
+      if (this.devices.has(item.serial)) continue;
+      const fromTransport = endpointFromSerial(item.transportSerial || item.serial);
+      this.devices.set(item.serial, {
+        serial: item.serial,
+        transportSerial: item.transportSerial || item.serial,
+        model: item.model || null,
+        manufacturer: item.manufacturer || null,
+        android: item.android || null,
+        sdk: Number.isInteger(item.sdk) ? item.sdk : null,
+        connection: item.connection || 'wifi',
+        adbState: 'missing',
+        online: false,
+        addedAt: Number(item.addedAt) || Date.now(),
+        lastSeen: Number(item.lastSeen) || null,
+        adbModel: null,
+        propsFetched: true,
+        lastHost: item.lastHost || fromTransport?.host || null,
+        lastPort: Number(item.lastPort) || fromTransport?.port || null,
+        endpointLookupAt: 0,
+      });
+      loaded += 1;
+    }
+    if (loaded > 0) this.log(`[devices] 已恢复 ${loaded} 台上次连接过的设备（离线，可手动重连）`);
+  }
+
+  _persistSignature() {
+    return JSON.stringify(
+      [...this.devices.values()]
+        .map((device) => ({
+          serial: device.serial,
+          transportSerial: device.transportSerial || device.serial,
+          model: device.model,
+          manufacturer: device.manufacturer,
+          android: device.android,
+          sdk: device.sdk,
+          connection: device.connection,
+          online: Boolean(device.online),
+          lastHost: device.lastHost || null,
+          lastPort: device.lastPort || null,
+        }))
+        .sort((a, b) => a.serial.localeCompare(b.serial)),
+    );
+  }
+
+  _scheduleSaveKnownDevices() {
+    if (!this.knownDevicesFile) return;
+    const signature = this._persistSignature();
+    if (signature === this.saveSignature) return;
+    this.saveSignature = signature;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this._saveKnownDevices();
+    }, 250);
+    this.saveTimer.unref?.();
+  }
+
+  _saveKnownDevices() {
+    if (!this.knownDevicesFile) return;
+    const devices = [...this.devices.values()]
+      .sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0))
+      .slice(0, 20)
+      .map((device) => ({
+        serial: device.serial,
+        transportSerial: device.transportSerial || device.serial,
+        model: device.model,
+        manufacturer: device.manufacturer,
+        android: device.android,
+        sdk: device.sdk,
+        connection: device.connection,
+        lastSeen: device.lastSeen,
+        lastHost: device.lastHost || null,
+        lastPort: device.lastPort || null,
+        addedAt: device.addedAt,
+      }));
+    try {
+      fs.mkdirSync(path.dirname(this.knownDevicesFile), { recursive: true });
+      fs.writeFileSync(this.knownDevicesFile, JSON.stringify({ devices }, null, 2));
+    } catch (error) {
+      this.log(`[devices] 无法保存设备列表: ${error.message}`);
+    }
   }
 
   async _checkAdb() {
@@ -163,6 +268,7 @@ export class DeviceManager extends EventEmitter {
       }
     }
 
+    this._scheduleSaveKnownDevices();
     return this.getDevices();
   }
 
@@ -176,6 +282,7 @@ export class DeviceManager extends EventEmitter {
       device.manufacturer = props.manufacturer || device.manufacturer;
       device.android = props.android;
       device.sdk = props.sdk;
+      this._scheduleSaveKnownDevices();
       this.emit('device', this.view(device));
     } finally {
       this.propsFetches.delete(serial);
@@ -214,6 +321,7 @@ export class DeviceManager extends EventEmitter {
       if (!match) return;
       device.lastHost = match.host;
       device.lastPort = match.port;
+      this._scheduleSaveKnownDevices();
       this.log(`[devices] ${serial} 无线调试端点 ${match.host}:${match.port}`);
     } catch {
       // mDNS may be unavailable; reconnect will retry discovery.
@@ -547,6 +655,9 @@ export class DeviceManager extends EventEmitter {
   async stop() {
     this.closed = true;
     if (this.pollTimer) clearInterval(this.pollTimer);
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    this._saveKnownDevices();
     for (const timer of this.idleTimers.values()) clearTimeout(timer);
     this.idleTimers.clear();
     const sessions = [...this.sessions.values()];

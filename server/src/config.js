@@ -58,6 +58,10 @@ export const config = {
   devicePollMs: positiveInt(process.env.DEVICE_POLL_MS, 3_000),
   pairingTimeoutMs: positiveInt(process.env.PAIRING_TIMEOUT_MS, 120_000),
   idleSessionStopMs: positiveInt(process.env.IDLE_SESSION_STOP_MS, 60_000),
+  // Persist just the inventory (no video/control data) so a phone that was
+  // connected before a server restart still has a card and a reconnect button
+  // while it is asleep or temporarily unreachable.
+  knownDevicesFile: path.join(serverRoot, '.runtime', 'known-devices.json'),
   webDist: path.join(projectRoot, 'web', 'dist'),
   logLevel: process.env.LOG_LEVEL || 'info',
 };

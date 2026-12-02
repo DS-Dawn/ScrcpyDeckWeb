@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { DeviceManager } from '../src/DeviceManager.js';
 
 const WIRELESS_SERIAL = 'adb-8c4e8ee2-Z5xbK0._adb-tls-connect._tcp';
@@ -67,7 +70,7 @@ function makeHarness({ mdns = [] } = {}) {
   };
   const manager = new DeviceManager({
     adb,
-    options: { devicePollMs: 60_000, idleSessionStopMs: 60_000 },
+    options: { devicePollMs: 60_000, idleSessionStopMs: 60_000, knownDevicesFile: null },
     log: () => {},
   });
   state.createdSerials = [];
@@ -143,4 +146,58 @@ test('reconnect reports an actionable error when the phone is still unreachable'
   } finally {
     await manager.stop();
   }
+});
+
+test('restores the last inventory after a server restart so offline cards can reconnect', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scrcpy-console-'));
+  const file = path.join(dir, 'known-devices.json');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      devices: [
+        {
+          serial: WIRELESS_SERIAL,
+          transportSerial: '192.168.1.5:41745',
+          model: 'Redmi K60',
+          android: '15',
+          sdk: 35,
+          connection: 'wifi',
+          lastHost: '192.168.1.5',
+          lastPort: 41745,
+        },
+      ],
+    }),
+  );
+
+  const adb = {
+    async checkAdb() {
+      return { available: true, version: 'test', error: null };
+    },
+    async listDevices() {
+      return [];
+    },
+    async listAdbMdnsServices() {
+      return [];
+    },
+  };
+  const manager = new DeviceManager({
+    adb,
+    options: { knownDevicesFile: file, devicePollMs: 60_000 },
+    log: () => {},
+  });
+  try {
+    manager._loadKnownDevices();
+    await manager.refresh();
+    const device = manager.getDevice(WIRELESS_SERIAL);
+    assert.equal(device.online, false);
+    assert.equal(device.model, 'Redmi K60');
+    assert.equal(manager.devices.get(WIRELESS_SERIAL).lastPort, 41745);
+  } finally {
+    await manager.stop();
+  }
+
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(saved.devices.length, 1);
+  assert.equal(saved.devices[0].serial, WIRELESS_SERIAL);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
