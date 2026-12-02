@@ -171,7 +171,10 @@ export class ScrcpySession extends EventEmitter {
       'tunnel_forward=true',
       'audio=true',
       'audio_codec=opus',
-      'audio_source=output',
+      // `playback` uses Android's playback-capture path (13+), which can be
+      // duplicated back to the device. `output` routes STREAM_MUSIC to
+      // remote_submix on some MIUI builds and silences the phone speaker.
+      'audio_source=playback',
       'control=true',
       'video=true',
       'video_codec=h264',

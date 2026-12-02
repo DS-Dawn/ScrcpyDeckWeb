@@ -312,7 +312,7 @@ idle → starting → streaming → stopped
 启动参数：
 
 ```text
-tunnel_forward=true audio=true audio_codec=opus audio_source=output
+tunnel_forward=true audio=true audio_codec=opus audio_source=playback
 control=true video=true video_codec=h264
 max_size=1920 max_fps=60 cleanup=true log_level=info
 send_device_meta=false send_dummy_byte=false
@@ -325,6 +325,8 @@ send_codec_meta=true send_frame_meta=true
   音频保留 4 字节 codec id（Opus）
 - `send_frame_meta=true` 保留每包 12 字节时间戳/标志/长度头，由服务端剥离
 - 浏览器最终拿到的是 Annex-B H.264 access unit 和原始 Opus packet
+- `audio_source=playback`（Android 13+）保留手机扬声器播放；部分 MIUI 用 `output` 会把
+  `STREAM_MUSIC` 路由到 `remote_submix`，导致手机自身静音
 
 ### 视频转发协议
 

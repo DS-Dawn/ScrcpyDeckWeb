@@ -12,6 +12,8 @@ export const audioState = reactive({
   sampleRate: 48_000,
   channels: 2,
   packets: 0,
+  buffers: 0,
+  lastBufferAt: null,
   error: HAS_AUDIO ? null : '当前浏览器不支持 WebCodecs 音频解码，请使用 Chrome / Edge。',
 });
 
@@ -285,7 +287,7 @@ class AudioManager {
           data.copyTo(planar, { planeIndex: channel, format: 'f32-planar' });
         } else {
           const interleaved = new Float32Array(frames * channels);
-          data.copyTo(interleaved, { format: data.format });
+          data.copyTo(interleaved, { planeIndex: 0, format: data.format });
           for (let i = 0; i < frames; i += 1) planar[i] = interleaved[i * channels + channel];
         }
         buffer.copyToChannel(planar, channel);
@@ -301,6 +303,8 @@ class AudioManager {
       source.onended = () => player.sources.delete(source);
       source.start(startAt);
       player.nextTime = startAt + buffer.duration;
+      audioState.buffers += 1;
+      audioState.lastBufferAt = Date.now();
       if (player.sources.size > 80) player.stopSources();
     } catch (error) {
       audioState.error = `音频播放失败: ${error.message}`;
