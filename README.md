@@ -51,7 +51,30 @@
 > 首版视频链路依赖 WebCodecs；Safari/Firefox 的 MSE 回退属于阶段四可选项，当前版本会在页面顶部
 > 明确提示不支持，不会静默黑屏。
 
-## 快速开始
+## 一键启动（Windows）
+
+双击项目根目录的 **[一键启动.bat](一键启动.bat)** 即可。启动器会自动：
+
+1. 检查并安装 npm 依赖；
+2. 在源码有更新或 `web/dist` 不存在时构建前端；
+3. 在 `PATH`、常见 Android SDK 路径和 `ADB_PATH` 中查找 adb；
+4. 找不到 adb 时，尝试把官方 platform-tools 下载到 `.tools/`（仅首次，约 8 MB）；
+5. 启动 Node 服务，并在健康检查通过后**自动打开默认浏览器**跳到控制台；
+6. 如果控制台已经在运行，则只打开页面，不重复启动服务。
+
+启动后保持窗口开启，按 `Ctrl+C` 或关闭窗口即可停止服务。即使 adb 未配置好，页面也会打开并给出提示。
+
+也可以手动运行启动脚本：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\launch-console.ps1
+# 只启动、不打开浏览器：
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\launch-console.ps1 -NoBrowser
+```
+
+## 手动启动
+
+开发模式：
 
 ```bash
 # 1. 安装依赖
@@ -63,7 +86,7 @@ npm run fetch-server
 # 3. 确认 adb 可用
 adb version
 
-# 4. 开发模式（服务端 3210 + Vite 5173）
+# 4. 启动服务端 3210 + Vite 5173
 npm run dev
 ```
 
@@ -176,6 +199,8 @@ SHA-256：
 
 ```text
 .
+├─ 一键启动.bat                      # Windows 双击启动 + 自动打开浏览器
+├─ scripts/launch-console.ps1         # 启动器逻辑：依赖/构建/adb/跳转
 ├─ server/
 │  ├─ bin/
 │  │  ├─ scrcpy-server-v3.3.4.jar    # 官方未修改 jar
@@ -308,11 +333,12 @@ bytes   一条原始 scrcpy 控制消息
 `ScrcpySession` 每台设备只有一个，WebSocketHub 把同一份视频包发给所有订阅该设备的浏览器。新
 客户端加入时会：
 
-1. 发送缓存的 SPS/PPS 配置；
-2. 请求一次关键帧（带全局节流，避免多标签同时加入时反复重置编码器）；
+1. 发送缓存的 SPS/PPS 和最近一个 IDR 关键帧；
+2. 若尚未缓存关键帧，则请求一次关键帧；
 3. 在关键帧到达前丢弃 delta 帧。
 
-慢客户端超过 4 MB 发送缓冲时会被跳过并等待下一个关键帧，避免 Node 进程内存无限增长。
+关键帧按设备缓存一份，新标签页无需重置编码器即可立即出画；慢客户端超过 4 MB 发送缓冲时会被
+跳过并等待下一个关键帧，避免 Node 进程内存无限增长。
 
 ## 配置项
 

@@ -14,12 +14,13 @@ import {
 test('parses adb devices -l output', () => {
   const output = `List of devices attached
 192.168.1.42:40551     device product:husky model:Pixel_8_Pro device:husky transport_id:4
+adb-8c4e8ee2-Z5xbK0._adb-tls-connect._tcp device product:mondrian model:23013RK75C device:mondrian transport_id:5
 R58M21ABCDE            device product:mondrian model:23013RK75C device:mondrian transport_id:7
 emulator-5554          offline transport_id:1
 
 `;
   const devices = parseDevicesOutput(output);
-  assert.equal(devices.length, 3);
+  assert.equal(devices.length, 4);
   assert.deepEqual(devices[0], {
     serial: '192.168.1.42:40551',
     state: 'device',
@@ -29,9 +30,10 @@ emulator-5554          offline transport_id:1
     transportId: '4',
     connection: 'wifi',
   });
-  assert.equal(devices[1].connection, 'usb');
-  assert.equal(devices[2].connection, 'emulator');
-  assert.equal(devices[2].state, 'offline');
+  assert.equal(devices[1].connection, 'wifi');
+  assert.equal(devices[2].connection, 'usb');
+  assert.equal(devices[3].connection, 'emulator');
+  assert.equal(devices[3].state, 'offline');
 });
 
 test('parses getprop and prefers the marketing name', () => {

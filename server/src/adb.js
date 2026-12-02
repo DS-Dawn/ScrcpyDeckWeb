@@ -162,7 +162,12 @@ function parseDeviceLine(line) {
     product: info.product || null,
     device: info.device || null,
     transportId: info.transport_id || null,
-    connection: serial.includes(':') ? 'wifi' : serial.startsWith('emulator-') ? 'emulator' : 'usb',
+    connection:
+      serial.includes(':') || serial.includes('_adb-tls-connect._tcp')
+        ? 'wifi'
+        : serial.startsWith('emulator-')
+          ? 'emulator'
+          : 'usb',
   };
 }
 
