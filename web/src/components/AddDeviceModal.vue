@@ -46,7 +46,11 @@ const phaseMeta = computed(() => {
     case 'preparing':
       return { tone: 'wait', title: '准备配对', copy: '正在启动局域网发现服务…' };
     case 'waiting':
-      return { tone: 'wait', title: '等待扫码', copy: '用手机相机扫描左侧二维码' };
+      return {
+        tone: 'wait',
+        title: '等待扫码',
+        copy: '在手机「无线调试 → 使用二维码配对设备」页面内扫描',
+      };
     case 'pairing':
       return { tone: 'wait', title: '正在配对', copy: pairing.value?.message || '正在交换配对密钥…' };
     case 'paired':
@@ -239,7 +243,7 @@ onBeforeUnmount(() => {
                 <span class="step-index">02</span>
                 <div>
                   <b>选择二维码配对</b>
-                  <p>点按「使用二维码配对设备」，用手机相机扫描左侧二维码。</p>
+                  <p>点按「使用二维码配对设备」，用该页面内的扫码器扫描左侧二维码。不要用系统相机，也不要切出设置页面。</p>
                 </div>
                 <ScanLine :size="17" />
               </div>

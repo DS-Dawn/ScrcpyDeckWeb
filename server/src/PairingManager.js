@@ -19,7 +19,10 @@ function randomToken(length = 10) {
 function normalizeName(name) {
   return String(name || '')
     .trim()
-    .replace(/^"(.*)"$/, '$1')
+    // mDNS responders rename a duplicate instance to `"name" (2)` or
+    // `name (2)`. Treat that as the same base service name.
+    .replace(/^"(.*)"(?:\s+\(\d+\))?$/, '$1')
+    .replace(/\s+\(\d+\)$/, '')
     .replace(/\.$/, '')
     .trim()
     .toLowerCase();
@@ -306,7 +309,10 @@ export class PairingManager extends EventEmitter {
     if (!['preparing', 'waiting', 'pairing'].includes(this.phase)) return;
     if (!this.password) return;
     const endpoint = `${service.host}:${service.port}`;
-    if (this._attemptedPairEndpoints.has(endpoint) && this.phase !== 'waiting') return;
+    // Once an endpoint has failed its handshake, retrying the same closed
+    // port is pointless. Wait for the phone to create a new pairing service
+    // (usually on a new port) after a rescan.
+    if (this._attemptedPairEndpoints.has(endpoint)) return;
     this._attemptedPairEndpoints.add(endpoint);
 
     this._pairingInFlight = true;

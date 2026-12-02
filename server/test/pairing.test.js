@@ -6,6 +6,8 @@ test('normalizes mDNS instance names', () => {
   assert.equal(normalizeName('Studio-ABC'), 'studio-abc');
   assert.equal(normalizeName('studio-abc.'), 'studio-abc');
   assert.equal(normalizeName('"studio-abc"'), 'studio-abc');
+  assert.equal(normalizeName('"studio-abc" (2)'), 'studio-abc');
+  assert.equal(normalizeName('studio-abc (4)'), 'studio-abc');
 });
 
 test('generates a scannable QR payload and cleans up mDNS', async () => {
