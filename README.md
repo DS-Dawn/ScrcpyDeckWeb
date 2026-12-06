@@ -39,6 +39,55 @@
 - 无订阅者 60 秒后自动停止空闲会话，避免后台持续编码
 - 设备旋转时从 SPS 检测新分辨率并重建解码器
 
+## 开源与第三方组件
+
+本项目是独立的社区项目，**不是 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) 的官方项目**。
+核心投屏能力复用官方 scrcpy-server；仓库内的 `server/bin/scrcpy-server-v3.3.4.jar` 是官方
+v3.3.4 的未修改构建，启动参数和协议解析由本项目实现。
+
+### 核心组件
+
+| 组件 | 版本 / 来源 | 用途 | 许可证 |
+| --- | --- | --- | --- |
+| [scrcpy-server](https://github.com/Genymobile/scrcpy) | 3.3.4，官方 release | Android 端采集、H.264 编码、Opus 音频、控制注入 | Apache-2.0 |
+| [Node.js](https://nodejs.org/) | 18+（运行环境，不随仓库分发） | 服务端运行时 | MIT |
+| [Android SDK Platform-Tools / adb](https://developer.android.com/tools/releases/platform-tools) | 建议 35+（用户自行安装，不随仓库分发） | USB / 无线 ADB、端口转发、配对 | Apache-2.0 |
+
+> scrcpy 的版权归 Genymobile 及 contributors 所有。本项目只调用官方 server，不修改其源码；
+> 分发该 jar 时请保留上游的 Apache-2.0 许可证与版权声明。仓库内已附带
+> [`server/bin/LICENSE-scrcpy`](server/bin/LICENSE-scrcpy)，上游仓库：
+> <https://github.com/Genymobile/scrcpy>。
+
+### 服务端 npm 依赖
+
+| 包 | 用途 | 许可证 |
+| --- | --- | --- |
+| [express](https://www.npmjs.com/package/express) | HTTP API 与静态文件服务 | MIT |
+| [ws](https://www.npmjs.com/package/ws) | WebSocket 视频 / 音频 / 控制通道 | MIT |
+| [bonjour-service](https://www.npmjs.com/package/bonjour-service) | mDNS 配对与无线调试服务发现 | MIT |
+| [qrcode](https://www.npmjs.com/package/qrcode) | 生成 `WIFI:T:ADB;...` 配对二维码 | MIT |
+
+### 前端 npm 依赖
+
+| 包 | 用途 | 许可证 |
+| --- | --- | --- |
+| [Vue 3](https://www.npmjs.com/package/vue) | 控制台 UI 与响应式状态 | MIT |
+| [Pinia](https://www.npmjs.com/package/pinia) | 设备 / 配对 / WebSocket 状态管理 | MIT |
+| [Vite](https://www.npmjs.com/package/vite) | 开发服务器与生产构建 | MIT |
+| [@vitejs/plugin-vue](https://www.npmjs.com/package/@vitejs/plugin-vue) | Vue SFC 编译插件 | MIT |
+| [@lucide/vue](https://www.npmjs.com/package/@lucide/vue) | 界面图标 | ISC |
+| [concurrently](https://www.npmjs.com/package/concurrently) | 开发时并行启动前后端 | MIT |
+
+### 浏览器标准能力
+
+视频与音频播放使用浏览器原生 **WebCodecs**（`VideoDecoder` / `AudioDecoder`）、**Canvas**、
+**WebSocket** 和 **Web Audio API**。这些是浏览器实现的标准 API，不是随本项目分发的第三方库；
+其可用性取决于浏览器版本（当前推荐 Chrome / Edge）。
+
+> 上表只列直接依赖。间接依赖及精确版本锁定见 [`package-lock.json`](package-lock.json)；
+> 安装依赖后，每个 npm 包的完整许可证文本位于对应的 `node_modules/<package>/LICENSE`。
+> 本项目没有使用 WebRTC，也没有引入 FFmpeg 或服务端转码库。
+
 ## 环境要求
 
 | 依赖 | 要求 |
@@ -566,18 +615,18 @@ Android 的 `_adb-tls-connect` 广告在配对前就已经存在，部分 mDNS �
 
 以上均可在此基础上继续迭代，且不会改变阶段一至三的 socket 与 API 结构。
 
-## Git 回滚
+## 仓库与 Git 回滚
 
-仓库已在项目根目录初始化并提交。查看历史并回滚：
+GitHub 仓库：<https://github.com/DS-Dawn/ScrcpyDeckWeb>
 
 ```bash
 git log --oneline
 git checkout <commit>
 ```
 
-如果这是从本地新建的仓库，添加远端后推送：
+首次从本地推送：
 
 ```bash
-git remote add origin <your-repo-url>
+git remote add origin https://github.com/DS-Dawn/ScrcpyDeckWeb.git
 git push -u origin main
 ```
